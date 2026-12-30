@@ -1,0 +1,1623 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="アビエスノート" />
+  <meta name="theme-color" content="#0f2942" />
+  <title>アビエスサッカーノートアプリ</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.47.10/dist/umd/supabase.min.js"></script>
+  <style>
+    :root {
+      --abies-sky: #0ea5e9;
+      --abies-sky-dark: #0284c7;
+      --abies-sky-light: #e0f2fe;
+      --abies-navy: #0f2942;
+    }
+    html, body {
+      font-family: "Inter", "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+      background-color: #f0f7fc;
+      color: #0f2942;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .abies-gradient {
+      background: linear-gradient(135deg, #0f2942 0%, #0369a1 58%, #0ea5e9 100%);
+    }
+    .abies-sky-card {
+      background: linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%);
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .rating-btn { transition: transform 0.12s ease, background-color 0.15s ease, color 0.15s ease; }
+    .rating-btn:active { transform: scale(0.95); }
+    #pitchCanvas { touch-action: none; cursor: crosshair; }
+    .toast-enter { animation: toastIn 0.25s ease-out; }
+    @keyframes toastIn {
+      from { opacity: 0; transform: translate(-50%, 12px); }
+      to { opacity: 1; transform: translate(-50%, 0); }
+    }
+    .modal-backdrop { animation: fadeIn 0.18s ease-out; }
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <div id="app" class="flex-1 flex flex-col min-h-screen"></div>
+  <div id="modalRoot"></div>
+  <div id="toastRoot" class="fixed bottom-24 left-1/2 -translate-x-1/2 z-[100] pointer-events-none"></div>
+
+  <script>
+    // =========================================================================
+    // 1. 本番設定（Supabase の値を入力して GitHub / Vercel に公開）
+    //    ※空欄のままだとブラウザ内保存モードで動作確認できます
+    // =========================================================================
+    const CONFIG = {
+      APP_NAME: 'アビエスサッカーノートアプリ',
+      CLUB_NAME: 'FCアビエス ジュニアユース',
+      CLUB_SLOGAN: 'スポーツの力で地域を元気に！',
+      CLUB_URL: 'https://fc-abies.jp',
+      SUPABASE_URL: 'https://pnmwkwyjwwzrjxtrlyzt.supabase.co',
+      SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_T4FKvSsBKR2aVXH6H3Xr_Q_1SRhUSD8',
+      STORAGE_BUCKET: 'pitch-diagrams',
+      PLAYER_PASSCODE: 'abies',
+      COACH_PASSCODE: 'abies-coach',
+      SESSION_KEY: 'abies_note_session_user_id_v1',
+      DEMO_DB_KEY: 'abies_note_prod_demo_db_v1',
+      // =========================================================================
+      // 表示回数型（インプレッション / CPM）広告枠
+      // ・Google AdSense / 忍者AdMax 等から発行された広告タグをそのまま貼り付けできます
+      // ・非表示にしたい場合は AD_ENABLED を false にしてください
+      // =========================================================================
+      AD_ENABLED: true,
+      AD_DISCLOSURE: '広告（PR）',
+      AD_SLOTS: {
+        newsBottom: '', // 例: '<script src="..."><\/script>' または '<ins class="adsbygoogle" ...></ins>'
+        myNoteBottom: '' // マイノート（グラフ下）用の広告タグ
+      }
+    };
+
+    // 2026年・2027年 日本の祝日（月曜祝日の場合は火曜スタート自動判定）
+    const JP_HOLIDAYS = new Set([
+      '2026-01-01','2026-01-12','2026-02-11','2026-02-23','2026-03-20',
+      '2026-04-29','2026-05-03','2026-05-04','2026-05-05','2026-05-06',
+      '2026-07-20','2026-08-11','2026-09-21','2026-09-22','2026-09-23',
+      '2026-10-12','2026-11-03','2026-11-23',
+      '2027-01-01','2027-01-11','2027-02-11','2027-02-23','2027-03-21',
+      '2027-03-22','2027-04-29','2027-05-03','2027-05-04','2027-05-05',
+      '2027-07-19','2027-08-11','2027-09-20','2027-09-23','2027-10-11',
+      '2027-11-03','2027-11-23'
+    ]);
+
+    const GRADES = ['中1', '中2', '中3'];
+    const POSITIONS = ['GK', 'DF', 'MF', 'FW'];
+    const COACH_STAMPS = [
+      { id: 'great', label: '👍 いいね！', bg: 'bg-sky-100 text-sky-800 border-sky-200' },
+      { id: 'challenge', label: '🔥 ナイス挑戦', bg: 'bg-amber-100 text-amber-800 border-amber-200' },
+      { id: 'keep', label: '📈 継続しよう', bg: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
+      { id: 'checked', label: '✅ 確認済', bg: 'bg-slate-100 text-slate-700 border-slate-200' }
+    ];
+    const CONSULT_CATEGORIES = ['怪我・体調', 'プレーの悩み', 'チーム・人間関係', 'その他'];
+
+    const IS_LIVE_SUPABASE = Boolean(
+      CONFIG.SUPABASE_URL &&
+      CONFIG.SUPABASE_PUBLISHABLE_KEY &&
+      CONFIG.SUPABASE_URL.startsWith('https://') &&
+      window.supabase
+    );
+    const sb = IS_LIVE_SUPABASE
+      ? window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_PUBLISHABLE_KEY)
+      : null;
+
+    // =========================================================================
+    // 2. ユーティリティ（日付・ハッシュ・画像圧縮・コピー・SVG）
+    // =========================================================================
+    function formatDate(d) {
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+    function getTodayStr() { return formatDate(new Date()); }
+    function addDays(dateStr, delta) {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const dt = new Date(y, m - 1, d);
+      dt.setDate(dt.getDate() + delta);
+      return formatDate(dt);
+    }
+    function getWeekStartDate(dateStr = getTodayStr()) {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const dt = new Date(y, m - 1, d);
+      const dow = dt.getDay();
+      dt.setDate(dt.getDate() + (dow === 0 ? -6 : 1 - dow));
+      let mondayStr = formatDate(dt);
+      if (JP_HOLIDAYS.has(mondayStr)) {
+        dt.setDate(dt.getDate() + 1);
+        mondayStr = formatDate(dt);
+      }
+      return mondayStr;
+    }
+    function daysBetween(strA, strB) {
+      const [y1, m1, d1] = strA.split('-').map(Number);
+      const [y2, m2, d2] = strB.split('-').map(Number);
+      return Math.round((new Date(y2, m2 - 1, d2) - new Date(y1, m1 - 1, d1)) / 86400000);
+    }
+    function formatDisplayDate(dateStr) {
+      if (!dateStr) return '';
+      const [y, m, d] = dateStr.slice(0, 10).split('-').map(Number);
+      const dt = new Date(y, m - 1, d);
+      return `${m}/${d}(${['日', '月', '火', '水', '木', '金', '土'][dt.getDay()]})`;
+    }
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+    function normalizeLoginName(name) {
+      return String(name || '').replace(/[\s\u3000]+/g, '').toLowerCase();
+    }
+    async function hashPin(pin) {
+      const raw = `abies_pin_v1:${pin}`;
+      if (window.crypto && window.crypto.subtle) {
+        const buf = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+        return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+      }
+      // フォールバック
+      let h = 0;
+      for (let i = 0; i < raw.length; i++) h = ((h << 5) - h + raw.charCodeAt(i)) | 0;
+      return `fb_${Math.abs(h)}`;
+    }
+    function isValidPin(pin) { return /^\d{4}$/.test(String(pin || '').trim()); }
+    function getYouTubeEmbedUrl(url) {
+      if (!url) return '';
+      const m = url.trim().match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+      return m ? `https://www.youtube.com/embed/${m[1]}` : '';
+    }
+    function isSafeUrl(url) {
+      if (!url) return false;
+      try { const u = new URL(url); return u.protocol === 'https:' || u.protocol === 'http:'; } catch { return false; }
+    }
+    function uid(prefix = 'id') { return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`; }
+    function dataUrlToBlob(dataUrl) {
+      const [meta, b64] = dataUrl.split(',');
+      const mime = (meta.match(/:(.*?);/) || [])[1] || 'image/jpeg';
+      const bin = atob(b64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return new Blob([arr], { type: mime });
+    }
+    function compressImageFile(file, maxWidth = 1280, quality = 0.78) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('画像の読み込みに失敗しました'));
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onerror = () => reject(new Error('画像の解析に失敗しました'));
+          img.onload = () => {
+            const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL('image/jpeg', quality));
+          };
+          img.src = e.target.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+    async function uploadDataUrlToStorage(dataUrl, path) {
+      if (!IS_LIVE_SUPABASE || !dataUrl || !dataUrl.startsWith('data:')) return dataUrl;
+      const blob = dataUrlToBlob(dataUrl);
+      const { error } = await sb.storage.from(CONFIG.STORAGE_BUCKET).upload(path, blob, {
+        contentType: blob.type,
+        upsert: true
+      });
+      if (error) throw error;
+      const { data } = sb.storage.from(CONFIG.STORAGE_BUCKET).getPublicUrl(path);
+      return data.publicUrl;
+    }
+    function copyTextSafe(text) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+      }
+      return fallbackCopy(text);
+    }
+    function fallbackCopy(text) {
+      return new Promise((resolve) => {
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.style.position = 'fixed'; ta.style.top = '-9999px';
+        document.body.appendChild(ta); ta.focus(); ta.select();
+        try { document.execCommand('copy'); } catch (_) {}
+        document.body.removeChild(ta); resolve();
+      });
+    }
+    function showToast(msg, type = 'info') {
+      const root = document.getElementById('toastRoot');
+      const colors = { info: 'bg-slate-900 text-white', success: 'bg-sky-600 text-white', warning: 'bg-amber-500 text-white', error: 'bg-rose-600 text-white' };
+      const el = document.createElement('div');
+      el.className = `toast-enter px-4 py-2.5 rounded-full text-xs sm:text-sm font-semibold shadow-lg whitespace-nowrap ${colors[type] || colors.info}`;
+      el.textContent = msg;
+      root.innerHTML = ''; root.appendChild(el);
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => { root.innerHTML = ''; }, 2800);
+    }
+    function getAbiesEmblemSvg(size = 38) {
+      return `
+        <svg width="${size}" height="${size}" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="FCアビエス エンブレム">
+          <path d="M32 4L56 12V30C56 45 45.5 55.2 32 60C18.5 55.2 8 45 8 30V12L32 4Z" fill="#0f2942" stroke="#7dd3fc" stroke-width="2.5"/>
+          <path d="M32 9L51 15.5V29.5C51 41.5 42.8 49.8 32 54C21.2 49.8 13 41.5 13 29.5V15.5L32 9Z" fill="#0ea5e9"/>
+          <path d="M13 33L24 22L31 29L39 19L51 33V30C51 41.5 42.8 49.8 32 54C21.2 49.8 13 41.5 13 30V33Z" fill="#0284c7" opacity="0.9"/>
+          <path d="M16 32L24 23L31 30L39 20L48 31" stroke="#e0f2fe" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="32" cy="40" r="8" fill="#ffffff"/>
+          <polygon points="32,35 35.8,37.8 34.4,42.2 29.6,42.2 28.2,37.8" fill="#0f2942"/>
+          <text x="32" y="17.5" text-anchor="middle" fill="#ffffff" font-size="6.5" font-weight="800" letter-spacing="0.8">ABIES</text>
+        </svg>`;
+    }
+
+    // =========================================================================
+    // 3. データ層（Supabase 接続 & 未設定時フォールバック）
+    // =========================================================================
+    function emptyDB() {
+      return {
+        users: [], weekly_themes: [], notes: [], body_records: [],
+        note_reactions: [], secret_consultations: [], team_posts: [], team_post_reads: []
+      };
+    }
+    function loadDemoDB() {
+      try {
+        const raw = localStorage.getItem(CONFIG.DEMO_DB_KEY);
+        if (raw) return JSON.parse(raw);
+      } catch (_) {}
+      return emptyDB();
+    }
+    function saveDemoDB() {
+      if (IS_LIVE_SUPABASE) return;
+      try { localStorage.setItem(CONFIG.DEMO_DB_KEY, JSON.stringify(state.db)); } catch (_) {}
+    }
+
+    async function syncAllData() {
+      if (!IS_LIVE_SUPABASE) {
+        state.db = loadDemoDB();
+        return;
+      }
+      state.loading = true;
+      render();
+      try {
+        const [u, wt, n, br, nr, sc, tp, tpr] = await Promise.all([
+          sb.from('users').select('*').order('created_at', { ascending: true }),
+          sb.from('weekly_themes').select('*'),
+          sb.from('notes').select('*').order('note_date', { ascending: false }),
+          sb.from('body_records').select('*').order('recorded_date', { ascending: true }),
+          sb.from('note_reactions').select('*'),
+          sb.from('secret_consultations').select('*').order('created_at', { ascending: false }),
+          sb.from('team_posts').select('*').order('created_at', { ascending: false }),
+          sb.from('team_post_reads').select('*')
+        ]);
+        const firstErr = [u, wt, n, br, nr, sc, tp, tpr].find(r => r.error)?.error;
+        if (firstErr) throw firstErr;
+        state.db = {
+          users: u.data || [],
+          weekly_themes: wt.data || [],
+          notes: n.data || [],
+          body_records: br.data || [],
+          note_reactions: nr.data || [],
+          secret_consultations: sc.data || [],
+          team_posts: tp.data || [],
+          team_post_reads: tpr.data || []
+        };
+      } catch (err) {
+        console.error(err);
+        showToast('データ読込に失敗しました。Supabase設定・停止状態を確認してください', 'error');
+      } finally {
+        state.loading = false;
+      }
+    }
+
+    // =========================================================================
+    // 4. グローバル状態
+    // =========================================================================
+    const state = {
+      db: emptyDB(),
+      currentUserId: null,
+      loading: false,
+      authTab: 'login', // 'login' | 'register'
+      viewMode: 'player', // 'player' | 'coach'
+      playerTab: 'plan', // 'plan' | 'reflect' | 'news' | 'team' | 'my'
+      coachTab: 'notes', // 'notes' | 'broadcast' | 'consult' | 'progress'
+      teamSubTab: 'feed',
+      showBodyFormManual: false,
+      teamFilterGrade: 'ALL',
+      teamFilterPos: 'ALL',
+      teamFilterPeriod: 'all',
+      checkerDate: getTodayStr(),
+      checkerGrade: 'ALL',
+      coachNoteGrade: 'ALL',
+      coachNotePos: 'ALL',
+      coachNoteStatus: 'ALL',
+      progressDate: getTodayStr(),
+      pitchMode: 'half',
+      pitchTool: 'ally',
+      pitchObjects: [],
+      pitchArrows: [],
+      pitchDragStart: null,
+      pitchPreviewEnd: null,
+      replyImageTemp: {},
+      broadcastImageTemp: '',
+      charts: { body: null, cond: null }
+    };
+
+    function getCurrentUser() { return state.db.users.find(u => u.id === state.currentUserId) || null; }
+    function getUserById(id) { return state.db.users.find(u => u.id === id) || null; }
+    function getTodayNote(userId) { return state.db.notes.find(n => n.user_id === userId && n.note_date === getTodayStr()) || null; }
+    function getWeeklyTheme(userId, ws = getWeekStartDate()) { return state.db.weekly_themes.find(w => w.user_id === userId && w.week_start_date === ws) || null; }
+    function getLatestBodyRecord(userId) {
+      return state.db.body_records.filter(b => b.user_id === userId).sort((a, b) => b.recorded_date.localeCompare(a.recorded_date))[0] || null;
+    }
+    function needsBodyRecordPrompt(userId) {
+      const latest = getLatestBodyRecord(userId);
+      return !latest || daysBetween(latest.recorded_date, getTodayStr()) >= 7;
+    }
+    function getUnreadNewsCount(user) {
+      if (!user || user.role !== 'player') return 0;
+      return state.db.team_posts.filter(p => {
+        if (p.target_grade !== 'ALL' && p.target_grade !== user.grade) return false;
+        if (p.target_position !== 'ALL' && p.target_position !== user.position) return false;
+        return !state.db.team_post_reads.some(r => r.post_id === p.id && r.user_id === user.id);
+      }).length;
+    }
+    function getUnreadConsultCount(user) {
+      if (!user) return 0;
+      if (user.role === 'coach') return state.db.secret_consultations.filter(c => !c.coach_reply).length;
+      return state.db.secret_consultations.filter(c => c.user_id === user.id && c.coach_reply && !c.is_read_by_player).length;
+    }
+
+    function saveSession(userId) {
+      try {
+        if (userId) localStorage.setItem(CONFIG.SESSION_KEY, userId);
+        else localStorage.removeItem(CONFIG.SESSION_KEY);
+      } catch (_) {}
+    }
+    function loadSession() {
+      try { return localStorage.getItem(CONFIG.SESSION_KEY); } catch (_) { return null; }
+    }
+
+    // =========================================================================
+    // 5. モーダル群（確認 / プロフィール編集＆ログアウト / 相談 / 既読内訳 / PINリセット）
+    // =========================================================================
+    function openModal(html, maxWidth = 'max-w-lg') {
+      document.getElementById('modalRoot').innerHTML = `
+        <div class="modal-backdrop fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-4" id="modalBackdrop">
+          <div class="bg-white w-full ${maxWidth} rounded-2xl shadow-2xl border border-sky-100 max-h-[90vh] flex flex-col overflow-hidden">${html}</div>
+        </div>`;
+      document.getElementById('modalBackdrop').addEventListener('click', (e) => { if (e.target.id === 'modalBackdrop') closeModal(); });
+      if (window.lucide) lucide.createIcons();
+    }
+    function closeModal() { document.getElementById('modalRoot').innerHTML = ''; }
+
+    function openConfirmModal(title, message, confirmLabel, onConfirm, isDanger = true) {
+      openModal(`
+        <div class="p-5">
+          <h3 class="text-base font-bold text-slate-900 mb-2">${escapeHtml(title)}</h3>
+          <p class="text-sm text-slate-600 leading-relaxed">${escapeHtml(message)}</p>
+        </div>
+        <div class="px-5 py-3.5 bg-slate-50 flex justify-end gap-2.5 border-t border-slate-100">
+          <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl text-sm font-semibold text-slate-600 bg-white border border-slate-200 hover:bg-slate-100">キャンセル</button>
+          <button type="button" id="confirmOkBtn" class="px-4 py-2 rounded-xl text-sm font-bold text-white ${isDanger ? 'bg-rose-600 hover:bg-rose-700' : 'bg-sky-600 hover:bg-sky-700'}">${escapeHtml(confirmLabel)}</button>
+        </div>`, 'max-w-sm');
+      document.getElementById('confirmOkBtn').onclick = () => { closeModal(); onConfirm(); };
+    }
+
+    function openImageZoom(src) {
+      openModal(`
+        <div class="p-3 bg-slate-950 flex flex-col">
+          <div class="flex justify-end mb-2">
+            <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg bg-white/10 text-white hover:bg-white/20"><i data-lucide="x" class="w-4 h-4"></i></button>
+          </div>
+          <img src="${src}" alt="添付画像" class="max-h-[75vh] w-auto mx-auto rounded-lg object-contain" />
+        </div>`, 'max-w-2xl');
+    }
+
+    function openProfileEditModal() {
+      const user = getCurrentUser();
+      if (!user) return;
+      openModal(`
+        <div class="px-5 py-4 border-b border-sky-100 flex items-center justify-between bg-sky-50/70">
+          <h3 class="text-base font-bold text-slate-900">プロフィール・アカウント設定</h3>
+          <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-sky-100 text-slate-500"><i data-lucide="x" class="w-4 h-4"></i></button>
+        </div>
+        <form id="profileEditForm" class="p-5 space-y-4 overflow-y-auto">
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">氏名</label>
+            <input type="text" id="editName" value="${escapeHtml(user.name)}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400" />
+          </div>
+          ${user.role === 'player' ? `
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-bold text-slate-600 mb-1">学年</label>
+                <select id="editGrade" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white">
+                  ${GRADES.map(g => `<option value="${g}" ${user.grade === g ? 'selected' : ''}>${g}</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-600 mb-1">ポジション</label>
+                <select id="editPosition" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white">
+                  ${POSITIONS.map(p => `<option value="${p}" ${user.position === p ? 'selected' : ''}>${p}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+          ` : ''}
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">新しい4桁PINコード（変更する場合のみ）</label>
+            <input type="password" inputmode="numeric" maxlength="4" id="editNewPin" placeholder="変更しない場合は空欄" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          </div>
+          <div class="pt-2 flex items-center justify-between gap-2 border-t border-slate-100">
+            <button type="button" onclick="logout()" class="px-3.5 py-2 rounded-xl text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100">ログアウト</button>
+            <div class="flex gap-2">
+              <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl text-sm font-semibold text-slate-600 bg-slate-100">閉じる</button>
+              <button type="submit" class="px-5 py-2 rounded-xl text-sm font-bold text-white bg-sky-600 hover:bg-sky-700">保存</button>
+            </div>
+          </div>
+        </form>`, 'max-w-md');
+
+      document.getElementById('profileEditForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const name = document.getElementById('editName').value.trim();
+        const newPin = document.getElementById('editNewPin').value.trim();
+        if (!name) return;
+        if (newPin && !isValidPin(newPin)) { showToast('PINコードは数字4桁で入力してください', 'warning'); return; }
+        const updates = { name, login_name: normalizeLoginName(name), updated_at: new Date().toISOString() };
+        if (user.role === 'player') {
+          updates.grade = document.getElementById('editGrade').value;
+          updates.position = document.getElementById('editPosition').value;
+        }
+        if (newPin) updates.pin_hash = await hashPin(newPin);
+        try {
+          if (IS_LIVE_SUPABASE) {
+            const { error } = await sb.from('users').update(updates).eq('id', user.id);
+            if (error) throw error;
+          }
+          Object.assign(user, updates);
+          saveDemoDB();
+          closeModal();
+          render();
+          showToast('プロフィールを更新しました', 'success');
+        } catch (err) {
+          showToast('更新に失敗しました（同名のアカウントがある可能性があります）', 'error');
+        }
+      };
+    }
+
+    function openPinResetModal(userId) {
+      const target = getUserById(userId);
+      if (!target) return;
+      openModal(`
+        <div class="p-5 space-y-3">
+          <h3 class="text-base font-bold text-slate-900">🔑 PINコードリセット</h3>
+          <p class="text-xs text-slate-600"><strong>${escapeHtml(target.name)}</strong> さんのPINコードを新しい4桁の数字に再設定します。</p>
+          <input type="text" inputmode="numeric" maxlength="4" id="resetPinInput" value="0000" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-center text-lg font-extrabold tracking-[0.4em]" />
+        </div>
+        <div class="px-5 py-3.5 bg-slate-50 flex justify-end gap-2 border-t border-slate-100">
+          <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl text-sm font-semibold text-slate-600 bg-white border border-slate-200">キャンセル</button>
+          <button type="button" id="resetPinSaveBtn" class="px-4 py-2 rounded-xl text-sm font-bold text-white bg-sky-600 hover:bg-sky-700">再設定する</button>
+        </div>`, 'max-w-sm');
+      document.getElementById('resetPinSaveBtn').onclick = async () => {
+        const pin = document.getElementById('resetPinInput').value.trim();
+        if (!isValidPin(pin)) { showToast('数字4桁で入力してください', 'warning'); return; }
+        const pin_hash = await hashPin(pin);
+        try {
+          if (IS_LIVE_SUPABASE) {
+            const { error } = await sb.from('users').update({ pin_hash, updated_at: new Date().toISOString() }).eq('id', userId);
+            if (error) throw error;
+          }
+          target.pin_hash = pin_hash;
+          saveDemoDB();
+          closeModal();
+          showToast(`${target.name}さんのPINを「${pin}」に再設定しました`, 'success');
+        } catch (err) {
+          showToast('PINリセットに失敗しました', 'error');
+        }
+      };
+    }
+
+    async function openSecretConsultModal() {
+      const user = getCurrentUser();
+      if (!user || user.role !== 'player') return;
+      const unread = state.db.secret_consultations.filter(c => c.user_id === user.id && c.coach_reply && !c.is_read_by_player);
+      if (unread.length > 0) {
+        unread.forEach(c => { c.is_read_by_player = true; });
+        if (IS_LIVE_SUPABASE) {
+          await sb.from('secret_consultations').update({ is_read_by_player: true }).eq('user_id', user.id).eq('is_read_by_player', false);
+        }
+        saveDemoDB();
+      }
+      const mine = state.db.secret_consultations.filter(c => c.user_id === user.id).sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+      openModal(`
+        <div class="px-5 py-4 border-b border-sky-100 flex items-center justify-between bg-slate-900 text-white">
+          <div>
+            <h3 class="text-base font-bold">🔒 コーチへシークレット相談</h3>
+            <p class="text-[11px] text-sky-200 mt-0.5">この内容は他の選手や係には一切見えません</p>
+          </div>
+          <button type="button" onclick="closeModal(); render();" class="p-1.5 rounded-lg hover:bg-white/10 text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
+        </div>
+        <div class="p-5 overflow-y-auto space-y-5">
+          <form id="consultForm" class="space-y-3 bg-sky-50/70 p-4 rounded-2xl border border-sky-100">
+            <select id="consultCategory" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+              ${CONSULT_CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('')}
+            </select>
+            <textarea id="consultMessage" rows="3" required placeholder="怪我や体調の違和感、プレーや人間関係の悩みなどを書いてください..." class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"></textarea>
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold">コーチだけに送信</button>
+          </form>
+          <div class="space-y-3">
+            ${mine.length === 0 ? `<p class="text-sm text-slate-400 text-center py-4">まだ相談はありません</p>` : mine.map(c => `
+              <div class="border border-slate-200 rounded-xl p-3.5 bg-white">
+                <div class="flex items-center justify-between mb-1.5">
+                  <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">${escapeHtml(c.category)}</span>
+                  <div class="flex items-center gap-2">
+                    <span class="text-[11px] text-slate-400">${escapeHtml((c.created_at || '').slice(0, 10))}</span>
+                    ${!c.coach_reply ? `<button type="button" onclick="deleteConsult('${c.id}', true)" class="text-[11px] text-rose-500 font-semibold">削除</button>` : ''}
+                  </div>
+                </div>
+                <p class="text-sm text-slate-800 whitespace-pre-wrap">${escapeHtml(c.message)}</p>
+                ${c.coach_reply ? `<div class="mt-3 p-3 rounded-xl bg-sky-50 border border-sky-200"><div class="text-[11px] font-bold text-sky-700 mb-1">コーチからの返信</div><p class="text-sm text-slate-800 whitespace-pre-wrap">${escapeHtml(c.coach_reply)}</p></div>` : `<div class="mt-2 text-[11px] text-amber-600 font-semibold">コーチの確認待ちです</div>`}
+              </div>`).join('')}
+          </div>
+        </div>`, 'max-w-lg');
+
+      document.getElementById('consultForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const category = document.getElementById('consultCategory').value;
+        const message = document.getElementById('consultMessage').value.trim();
+        if (!message) return;
+        const payload = { user_id: user.id, category, message, coach_reply: '', is_read_by_player: true };
+        try {
+          if (IS_LIVE_SUPABASE) {
+            const { data, error } = await sb.from('secret_consultations').insert(payload).select().single();
+            if (error) throw error;
+            state.db.secret_consultations.unshift(data);
+          } else {
+            state.db.secret_consultations.unshift({ id: uid('sc'), ...payload, created_at: new Date().toISOString() });
+            saveDemoDB();
+          }
+          showToast('コーチにシークレット送信しました', 'success');
+          openSecretConsultModal();
+        } catch (err) {
+          showToast('送信に失敗しました', 'error');
+        }
+      };
+    }
+
+    function openPostReadsModal(postId) {
+      const post = state.db.team_posts.find(p => p.id === postId);
+      if (!post) return;
+      const targets = state.db.users.filter(u => u.role === 'player' && u.is_active && (post.target_grade === 'ALL' || post.target_grade === u.grade) && (post.target_position === 'ALL' || post.target_position === u.position));
+      const readIds = new Set(state.db.team_post_reads.filter(r => r.post_id === postId).map(r => r.user_id));
+      const readUsers = targets.filter(u => readIds.has(u.id));
+      const unreadUsers = targets.filter(u => !readIds.has(u.id));
+      openModal(`
+        <div class="px-5 py-4 border-b border-sky-100 flex items-center justify-between bg-sky-50/70">
+          <h3 class="text-base font-bold text-slate-900">既読・未確認の内訳</h3>
+          <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-sky-100 text-slate-500"><i data-lucide="x" class="w-4 h-4"></i></button>
+        </div>
+        <div class="p-5 overflow-y-auto space-y-4">
+          <div class="text-sm font-bold text-slate-800">${escapeHtml(post.title)}</div>
+          <div class="grid grid-cols-2 gap-3 text-center">
+            <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3"><div class="text-2xl font-extrabold text-emerald-700">${readUsers.length}</div><div class="text-xs font-bold text-emerald-600">確認済み</div></div>
+            <div class="bg-amber-50 border border-amber-200 rounded-xl p-3"><div class="text-2xl font-extrabold text-amber-700">${unreadUsers.length}</div><div class="text-xs font-bold text-amber-600">未確認</div></div>
+          </div>
+          <div><h4 class="text-xs font-bold text-emerald-700 mb-2">確認済み</h4><div class="flex flex-wrap gap-1.5">${readUsers.length ? readUsers.map(u => `<span class="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">${escapeHtml(u.name)}（${u.grade}）</span>`).join('') : '<span class="text-xs text-slate-400">まだいません</span>'}</div></div>
+          <div><h4 class="text-xs font-bold text-amber-700 mb-2">未確認</h4><div class="flex flex-wrap gap-1.5">${unreadUsers.length ? unreadUsers.map(u => `<span class="px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800">${escapeHtml(u.name)}（${u.grade}）</span>`).join('') : '<span class="text-xs text-slate-400">全員確認済みです！</span>'}</div></div>
+        </div>`, 'max-w-md');
+    }
+
+    // =========================================================================
+    // 6. ミニ作戦盤（Canvas）
+    // =========================================================================
+    function initPitchBoard() {
+      const canvas = document.getElementById('pitchCanvas');
+      if (!canvas) return;
+      drawPitch();
+      const getPos = (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const touch = e.touches ? e.touches[0] : (e.changedTouches ? e.changedTouches[0] : e);
+        return { x: ((touch.clientX - rect.left) / rect.width) * canvas.width, y: ((touch.clientY - rect.top) / rect.height) * canvas.height };
+      };
+      const onDown = (e) => {
+        e.preventDefault();
+        const p = getPos(e);
+        if (state.pitchTool === 'arrow') { state.pitchDragStart = p; state.pitchPreviewEnd = p; }
+        else { state.pitchObjects.push({ type: state.pitchTool, x: p.x, y: p.y }); drawPitch(); }
+      };
+      const onMove = (e) => {
+        if (state.pitchTool !== 'arrow' || !state.pitchDragStart) return;
+        e.preventDefault(); state.pitchPreviewEnd = getPos(e); drawPitch();
+      };
+      const onUp = (e) => {
+        if (state.pitchTool !== 'arrow' || !state.pitchDragStart) return;
+        const p = getPos(e);
+        if (Math.hypot(p.x - state.pitchDragStart.x, p.y - state.pitchDragStart.y) > 10) {
+          state.pitchArrows.push({ x1: state.pitchDragStart.x, y1: state.pitchDragStart.y, x2: p.x, y2: p.y });
+        }
+        state.pitchDragStart = null; state.pitchPreviewEnd = null; drawPitch();
+      };
+      canvas.addEventListener('mousedown', onDown);
+      canvas.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+      canvas.addEventListener('touchstart', onDown, { passive: false });
+      canvas.addEventListener('touchmove', onMove, { passive: false });
+      canvas.addEventListener('touchend', onUp, { passive: false });
+    }
+    function drawArrow(ctx, x1, y1, x2, y2, color = '#fef08a') {
+      const head = 12, angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save(); ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 3.5; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - head * Math.cos(angle - Math.PI / 6), y2 - head * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - head * Math.cos(angle + Math.PI / 6), y2 - head * Math.sin(angle + Math.PI / 6));
+      ctx.closePath(); ctx.fill(); ctx.restore();
+    }
+    function drawPitch() {
+      const canvas = document.getElementById('pitchCanvas');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d'), w = canvas.width, h = canvas.height, pad = 16;
+      ctx.fillStyle = '#15803d'; ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 8; i++) if (i % 2 === 0) { ctx.fillStyle = 'rgba(255,255,255,0.06)'; ctx.fillRect((w / 8) * i, 0, w / 8, h); }
+      ctx.strokeStyle = 'rgba(255,255,255,0.88)'; ctx.lineWidth = 2.5; ctx.strokeRect(pad, pad, w - pad * 2, h - pad * 2);
+      if (state.pitchMode === 'half') {
+        ctx.strokeRect(w * 0.22, pad, w * 0.56, h * 0.26); ctx.strokeRect(w * 0.36, pad, w * 0.28, h * 0.11);
+        ctx.beginPath(); ctx.arc(w / 2, pad + h * 0.26, 42, 0.2, Math.PI - 0.2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(w / 2, h - pad, 48, Math.PI, 0); ctx.stroke();
+      } else {
+        ctx.beginPath(); ctx.moveTo(w / 2, pad); ctx.lineTo(w / 2, h - pad); ctx.stroke();
+        ctx.beginPath(); ctx.arc(w / 2, h / 2, 42, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeRect(pad, h * 0.22, w * 0.14, h * 0.56); ctx.strokeRect(w - pad - w * 0.14, h * 0.22, w * 0.14, h * 0.56);
+      }
+      state.pitchArrows.forEach(a => drawArrow(ctx, a.x1, a.y1, a.x2, a.y2));
+      if (state.pitchDragStart && state.pitchPreviewEnd) drawArrow(ctx, state.pitchDragStart.x, state.pitchDragStart.y, state.pitchPreviewEnd.x, state.pitchPreviewEnd.y, '#fde047');
+      state.pitchObjects.forEach(o => {
+        ctx.save();
+        if (o.type === 'ally') { ctx.fillStyle = '#0ea5e9'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(o.x, o.y, 13, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
+        else if (o.type === 'enemy') { ctx.fillStyle = '#ef4444'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(o.x, o.y, 13, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
+        else if (o.type === 'ball') { ctx.fillStyle = '#fff'; ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(o.x, o.y, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
+        else if (o.type === 'cone') { ctx.fillStyle = '#f97316'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.8; ctx.beginPath(); ctx.moveTo(o.x, o.y - 11); ctx.lineTo(o.x + 10, o.y + 8); ctx.lineTo(o.x - 10, o.y + 8); ctx.closePath(); ctx.fill(); ctx.stroke(); }
+        else if (o.type === 'marker') { ctx.fillStyle = '#eab308'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.ellipse(o.x, o.y, 11, 5, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
+        ctx.restore();
+      });
+    }
+    function setPitchMode(m) { state.pitchMode = m; drawPitch(); document.querySelectorAll('[data-pmode]').forEach(el => { const a = el.dataset.pmode === m; el.className = `px-3 py-1 rounded-lg text-xs font-bold ${a ? 'bg-sky-600 text-white' : 'bg-white text-slate-600 border border-slate-200'}`; }); }
+    function setPitchTool(t) { state.pitchTool = t; document.querySelectorAll('[data-ptool]').forEach(el => { const a = el.dataset.ptool === t; el.className = `px-2.5 py-1.5 rounded-lg text-xs font-bold border transition ${a ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`; }); }
+    function undoPitch() { if (state.pitchTool === 'arrow' && state.pitchArrows.length) state.pitchArrows.pop(); else if (state.pitchObjects.length) state.pitchObjects.pop(); else if (state.pitchArrows.length) state.pitchArrows.pop(); drawPitch(); }
+    function clearPitch() { state.pitchObjects = []; state.pitchArrows = []; drawPitch(); }
+
+    // =========================================================================
+    // 7. グラフ & カウントダウン
+    // =========================================================================
+    function renderMyCharts() {
+      const user = getCurrentUser();
+      if (!user || !window.Chart) return;
+      if (state.charts.body) { state.charts.body.destroy(); state.charts.body = null; }
+      if (state.charts.cond) { state.charts.cond.destroy(); state.charts.cond = null; }
+
+      const bodyCtx = document.getElementById('bodyChart');
+      if (bodyCtx) {
+        const recs = state.db.body_records.filter(b => b.user_id === user.id).sort((a, b) => a.recorded_date.localeCompare(b.recorded_date));
+        state.charts.body = new Chart(bodyCtx, {
+          type: 'line',
+          data: {
+            labels: recs.map(r => formatDisplayDate(r.recorded_date)),
+            datasets: [
+              { label: '身長 (cm)', data: recs.map(r => r.height), borderColor: '#0284c7', backgroundColor: 'rgba(2,132,199,0.12)', tension: 0.3, yAxisID: 'y' },
+              { label: '体重 (kg)', data: recs.map(r => r.weight), borderColor: '#0f2942', backgroundColor: 'rgba(15,41,66,0.12)', tension: 0.3, yAxisID: 'y1' }
+            ]
+          },
+          options: { responsive: true, maintainAspectRatio: false, scales: { y: { type: 'linear', position: 'left' }, y1: { type: 'linear', position: 'right', grid: { drawOnChartArea: false } } } }
+        });
+      }
+      const condCtx = document.getElementById('condChart');
+      if (condCtx) {
+        const notes = state.db.notes.filter(n => n.user_id === user.id).sort((a, b) => a.note_date.localeCompare(b.note_date)).slice(-14);
+        state.charts.cond = new Chart(condCtx, {
+          type: 'line',
+          data: {
+            labels: notes.map(n => formatDisplayDate(n.note_date)),
+            datasets: [
+              { label: '疲労度 (1〜5)', data: notes.map(n => n.fatigue), borderColor: '#f97316', backgroundColor: 'rgba(249,115,22,0.12)', tension: 0.3 },
+              { label: 'モチベ (1〜5)', data: notes.map(n => n.motivation), borderColor: '#0ea5e9', backgroundColor: 'rgba(14,165,233,0.15)', tension: 0.3 }
+            ]
+          },
+          options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 1, max: 5, ticks: { stepSize: 1 } } } }
+        });
+      }
+    }
+    function updateCountdown() {
+      const el = document.getElementById('deadlineCountdown');
+      if (!el) return;
+      const now = new Date();
+      const diff = Math.max(0, new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59) - now);
+      el.textContent = `あと ${String(Math.floor(diff / 3600000)).padStart(2, '0')}:${String(Math.floor((diff % 3600000) / 60000)).padStart(2, '0')}:${String(Math.floor((diff % 60000) / 1000)).padStart(2, '0')}`;
+    }
+
+    // =========================================================================
+    // 8. 画面描画（認証画面 / ヘッダー / 選手5タブ / コーチ4タブ）
+    // =========================================================================
+    function renderAuthView() {
+      const isLogin = state.authTab === 'login';
+      return `
+        ${!IS_LIVE_SUPABASE ? `
+          <div class="bg-amber-50 border-b border-amber-200 px-4 py-2 text-center text-[11px] font-bold text-amber-800">
+            ⚠️ Supabase 未設定のためブラウザ内保存モードで動作中（公開前に <code>CONFIG</code> へ URL と Key を入力してください）
+          </div>
+        ` : ''}
+        <main class="flex-1 flex items-center justify-center p-4">
+          <div class="w-full max-w-md bg-white rounded-3xl shadow-xl border border-sky-100 overflow-hidden">
+            <div class="abies-gradient text-white p-6 text-center">
+              <div class="flex justify-center mb-2.5">${getAbiesEmblemSvg(64)}</div>
+              <h1 class="text-xl font-extrabold">${CONFIG.APP_NAME}</h1>
+              <p class="text-xs text-sky-100 mt-1">${CONFIG.CLUB_NAME} ｜ ${CONFIG.CLUB_SLOGAN}</p>
+            </div>
+            <div class="grid grid-cols-2 border-b border-slate-100 bg-slate-50 p-1.5 gap-1.5">
+              <button type="button" onclick="state.authTab='login'; render();" class="py-2 rounded-xl text-xs font-extrabold transition ${isLogin ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500'}">ログイン</button>
+              <button type="button" onclick="state.authTab='register'; render();" class="py-2 rounded-xl text-xs font-extrabold transition ${!isLogin ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500'}">はじめて登録</button>
+            </div>
+            ${isLogin ? `
+              <form id="loginForm" class="p-6 space-y-4">
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">登録した氏名</label>
+                  <input type="text" id="loginName" required placeholder="例：茅野 太郎" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400" />
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">4桁のPINコード</label>
+                  <input type="password" inputmode="numeric" maxlength="4" id="loginPin" required placeholder="数字4桁" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm tracking-[0.35em] focus:outline-none focus:ring-2 focus:ring-sky-400" />
+                </div>
+                <p id="authError" class="text-xs font-bold text-rose-600 hidden"></p>
+                <button type="submit" class="w-full py-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm shadow-sm">ログインする</button>
+                <p class="text-[11px] text-slate-400 text-center">PINコードを忘れた場合はコーチに伝えてリセットしてもらえます。</p>
+              </form>
+            ` : `
+              <form id="registerForm" class="p-6 space-y-3.5">
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">チーム合言葉</label>
+                  <input type="text" id="regPasscode" required placeholder="チームから共有された合言葉" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400" />
+                  <p class="text-[10px] text-slate-400 mt-1">半角小文字で入力（前後スペースなし）</p>
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">氏名（フルネーム）</label>
+                  <input type="text" id="regName" required placeholder="例：茅野 太郎" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400" />
+                </div>
+                <div id="regPlayerFields" class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">学年</label>
+                    <select id="regGrade" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white">${GRADES.map(g => `<option value="${g}">${g}</option>`).join('')}</select>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">ポジション</label>
+                    <select id="regPos" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white">${POSITIONS.map(p => `<option value="${p}">${p}</option>`).join('')}</select>
+                  </div>
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">自分で決める4桁PINコード（ログイン用）</label>
+                  <input type="password" inputmode="numeric" maxlength="4" id="regPin" required placeholder="数字4桁（忘れない番号）" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm tracking-[0.35em] focus:outline-none focus:ring-2 focus:ring-sky-400" />
+                </div>
+                <p id="authError" class="text-xs font-bold text-rose-600 hidden"></p>
+                <button type="submit" class="w-full py-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm shadow-sm">登録してはじめる</button>
+              </form>
+            `}
+            <div class="px-6 pb-5 text-center text-[10px] text-slate-400">
+              スマホの共有メニューから「ホーム画面に追加」でアプリのように使えます
+            </div>
+          </div>
+        </main>
+      `;
+    }
+
+    function renderHeader() {
+      const user = getCurrentUser();
+      const unreadConsult = getUnreadConsultCount(user);
+      return `
+        <header class="abies-gradient text-white shadow-md sticky top-0 z-30">
+          <div class="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5 min-w-0">
+              ${getAbiesEmblemSvg(38)}
+              <div class="min-w-0">
+                <h1 class="text-sm sm:text-base font-extrabold tracking-tight truncate">${CONFIG.APP_NAME}</h1>
+                <div class="text-[10px] sm:text-[11px] text-sky-100 flex items-center gap-1.5 flex-wrap">
+                  <span>${escapeHtml(user.name)}</span>
+                  <button type="button" onclick="openProfileEditModal()" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-white/15 hover:bg-white/25 text-white font-semibold">
+                    <span>${user.role === 'coach' ? 'コーチ' : `${user.grade}・${user.position}`}</span>
+                    <i data-lucide="pencil" class="w-2.5 h-2.5"></i>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              ${user.role === 'coach' ? `
+                <button type="button" onclick="state.viewMode = state.viewMode === 'coach' ? 'player' : 'coach'; render();" class="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-[11px] font-bold">
+                  ${state.viewMode === 'coach' ? '選手画面へ' : 'コーチ管理へ'}
+                </button>
+              ` : `
+                <button type="button" onclick="openSecretConsultModal()" class="relative px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-900/50 hover:bg-slate-900/75 border border-white/20 text-[11px] sm:text-xs font-bold flex items-center gap-1">
+                  <span>🔒</span><span class="hidden sm:inline">コーチ相談</span>
+                  ${unreadConsult > 0 ? `<span class="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">${unreadConsult}</span>` : ''}
+                </button>
+              `}
+            </div>
+          </div>
+        </header>`;
+    }
+
+    function renderPlayerPlan() {
+      const user = getCurrentUser(), today = getTodayStr(), ws = getWeekStartDate(today);
+      const wt = getWeeklyTheme(user.id, ws), note = getTodayNote(user.id);
+      const showBody = needsBodyRecordPrompt(user.id) || state.showBodyFormManual;
+      const latestBody = getLatestBodyRecord(user.id);
+      const actType = note?.activity_type || '練習', fatigue = note?.fatigue || 3, motiv = note?.motivation || 4;
+      return `
+        <div class="space-y-4">
+          <div class="abies-sky-card rounded-2xl p-4 border border-sky-200 shadow-sm">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <div class="flex items-center gap-1.5 text-sky-900 font-extrabold text-sm"><i data-lucide="flag" class="w-4 h-4 text-sky-600"></i> 今週の自分へのテーマ</div>
+              <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white text-sky-700 border border-sky-200">${formatDisplayDate(ws)} 週</span>
+            </div>
+            <div class="flex gap-2">
+              <input type="text" id="weeklyThemeInput" value="${escapeHtml(wt?.theme || '')}" placeholder="例：受ける前に首を振って逆サイドを見る" class="flex-1 px-3 py-2 rounded-xl border border-sky-200 bg-white text-sm" />
+              <button type="button" onclick="saveWeeklyTheme()" class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shrink-0">保存</button>
+            </div>
+          </div>
+          <form id="planForm" class="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-sm space-y-4">
+            <div class="flex items-center justify-between">
+              <h2 class="text-base font-extrabold text-slate-900">${formatDisplayDate(today)} の活動前（Plan）</h2>
+              ${note ? `<span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">登録済み</span>` : `<span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">未登録</span>`}
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              ${['練習', '試合'].map(t => `<label class="cursor-pointer"><input type="radio" name="activityType" value="${t}" class="peer sr-only" ${actType === t ? 'checked' : ''} /><div class="py-2.5 rounded-xl border text-center text-sm font-bold border-slate-200 text-slate-600 peer-checked:bg-sky-600 peer-checked:text-white peer-checked:border-sky-600">${t === '練習' ? '⚽ 練習' : '🏆 試合'}</div></label>`).join('')}
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <div class="flex justify-between mb-1.5"><label class="text-xs font-bold text-slate-600">疲労度（1:元気〜5:疲労）</label><span id="fatigueVal" class="text-xs font-extrabold text-orange-600">${fatigue}</span></div>
+                <div class="grid grid-cols-5 gap-1.5" data-rating-group="fatigue">${[1,2,3,4,5].map(n => `<button type="button" onclick="selectRating('fatigue', ${n})" data-val="${n}" class="rating-btn py-2 rounded-xl text-sm font-extrabold border ${fatigue === n ? 'bg-orange-500 text-white border-orange-500' : 'bg-slate-50 text-slate-600 border-slate-200'}">${n}</button>`).join('')}</div>
+                <input type="hidden" id="fatigueInput" value="${fatigue}" />
+              </div>
+              <div>
+                <div class="flex justify-between mb-1.5"><label class="text-xs font-bold text-slate-600">モチベ（1:低〜5:最高）</label><span id="motivationVal" class="text-xs font-extrabold text-sky-600">${motiv}</span></div>
+                <div class="grid grid-cols-5 gap-1.5" data-rating-group="motivation">${[1,2,3,4,5].map(n => `<button type="button" onclick="selectRating('motivation', ${n})" data-val="${n}" class="rating-btn py-2 rounded-xl text-sm font-extrabold border ${motiv === n ? 'bg-sky-500 text-white border-sky-500' : 'bg-slate-50 text-slate-600 border-slate-200'}">${n}</button>`).join('')}</div>
+                <input type="hidden" id="motivationInput" value="${motiv}" />
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1.5">今日の目標</label>
+              <textarea id="goalInput" rows="3" required placeholder="今日意識してチャレンジすることを具体的に書こう！" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">${escapeHtml(note?.goal || '')}</textarea>
+            </div>
+            <div class="border-t border-slate-100 pt-3">
+              <button type="button" onclick="state.showBodyFormManual=!state.showBodyFormManual; render();" class="w-full flex items-center justify-between text-xs font-bold text-slate-600 py-1">
+                <span>📏 身長・体重を記録（任意・本人のみ公開）</span><span>${showBody ? '閉じる ▲' : '入力する ▼'}</span>
+              </button>
+              ${latestBody ? `<div class="text-[11px] text-slate-400">前回: ${formatDisplayDate(latestBody.recorded_date)}（${latestBody.height}cm / ${latestBody.weight}kg）</div>` : ''}
+              ${showBody ? `<div class="grid grid-cols-2 gap-3 mt-2.5 bg-sky-50/60 p-3 rounded-xl border border-sky-100"><div><label class="block text-[11px] font-bold text-slate-600 mb-1">身長 (cm)</label><input type="number" step="0.1" id="bodyHeight" class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" /></div><div><label class="block text-[11px] font-bold text-slate-600 mb-1">体重 (kg)</label><input type="number" step="0.1" id="bodyWeight" class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" /></div></div>` : ''}
+            </div>
+            <button type="submit" class="w-full py-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-extrabold text-sm">活動前ノートを保存する</button>
+          </form>
+        </div>`;
+    }
+
+    function renderPlayerReflect() {
+      const user = getCurrentUser(), note = getTodayNote(user.id), ach = note?.achievement || 3;
+      return `
+        <div class="space-y-4">
+          <div class="bg-slate-900 text-white rounded-2xl px-4 py-3 flex items-center justify-between shadow-sm">
+            <div class="text-xs font-bold flex items-center gap-1.5"><i data-lucide="clock" class="w-4 h-4 text-sky-400"></i> 本日の振り返り締切（23:59）</div>
+            <div id="deadlineCountdown" class="text-xs sm:text-sm font-extrabold font-mono text-sky-300">--:--:--</div>
+          </div>
+          ${note ? `<div class="abies-sky-card rounded-2xl p-3.5 border border-sky-200"><div class="text-[11px] font-bold text-sky-700">今日の目標（${escapeHtml(note.activity_type)}）</div><p class="text-sm font-bold text-slate-900">${escapeHtml(note.goal)}</p></div>` : ''}
+          <form id="reflectForm" class="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-sm space-y-4">
+            <h2 class="text-base font-extrabold text-slate-900">振り返り（Check & Action）</h2>
+            <div>
+              <div class="flex justify-between mb-1.5"><label class="text-xs font-bold text-slate-600">達成度（1〜5）</label><span id="achievementVal" class="text-xs font-extrabold text-emerald-600">${ach}</span></div>
+              <div class="grid grid-cols-5 gap-1.5" data-rating-group="achievement">${[1,2,3,4,5].map(n => `<button type="button" onclick="selectRating('achievement', ${n})" data-val="${n}" class="rating-btn py-2 rounded-xl text-sm font-extrabold border ${ach === n ? 'bg-emerald-500 text-white border-emerald-500' : 'bg-slate-50 text-slate-600 border-slate-200'}">${n}</button>`).join('')}</div>
+              <input type="hidden" id="achievementInput" value="${ach}" />
+            </div>
+            <div><label class="block text-xs font-bold text-slate-700 mb-1">① 今日の学び</label><textarea id="learnedInput" rows="2" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm">${escapeHtml(note?.learned || '')}</textarea></div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div><label class="block text-xs font-bold text-emerald-700 mb-1">② よかった点</label><textarea id="goodPointInput" rows="2" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm">${escapeHtml(note?.good_point || '')}</textarea></div>
+              <div><label class="block text-xs font-bold text-emerald-700 mb-1">よかった理由</label><textarea id="goodReasonInput" rows="2" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm">${escapeHtml(note?.good_reason || '')}</textarea></div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div><label class="block text-xs font-bold text-amber-700 mb-1">③ よくしたい点</label><textarea id="improvePointInput" rows="2" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm">${escapeHtml(note?.improve_point || '')}</textarea></div>
+              <div><label class="block text-xs font-bold text-amber-700 mb-1">よくしたい理由</label><textarea id="improveReasonInput" rows="2" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm">${escapeHtml(note?.improve_reason || '')}</textarea></div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div><label class="block text-xs font-bold text-sky-700 mb-1">④ 次の目標</label><textarea id="nextGoalInput" rows="2" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm">${escapeHtml(note?.next_goal || '')}</textarea></div>
+              <div><label class="block text-xs font-bold text-sky-700 mb-1">アクションプラン</label><textarea id="actionPlanInput" rows="2" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm">${escapeHtml(note?.action_plan || '')}</textarea></div>
+            </div>
+            <div class="border border-slate-200 rounded-2xl p-3.5 bg-slate-50 space-y-2.5">
+              <div class="flex items-center justify-between flex-wrap gap-2">
+                <span class="text-xs font-extrabold text-slate-800">ミニ作戦盤（任意）</span>
+                <div class="flex gap-1.5">
+                  <button type="button" data-pmode="half" onclick="setPitchMode('half')" class="px-3 py-1 rounded-lg text-xs font-bold ${state.pitchMode === 'half' ? 'bg-sky-600 text-white' : 'bg-white text-slate-600 border border-slate-200'}">ハーフ</button>
+                  <button type="button" data-pmode="full" onclick="setPitchMode('full')" class="px-3 py-1 rounded-lg text-xs font-bold ${state.pitchMode === 'full' ? 'bg-sky-600 text-white' : 'bg-white text-slate-600 border border-slate-200'}">フル</button>
+                </div>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                ${[{ id: 'ally', label: '🔵 味方' },{ id: 'enemy', label: '🔴 相手' },{ id: 'ball', label: '⚽ ボール' },{ id: 'cone', label: '🔺 コーン' },{ id: 'marker', label: '🟡 マーカー' },{ id: 'arrow', label: '↗ 矢印' }].map(t => `<button type="button" data-ptool="${t.id}" onclick="setPitchTool('${t.id}')" class="px-2.5 py-1.5 rounded-lg text-xs font-bold border ${state.pitchTool === t.id ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'}">${t.label}</button>`).join('')}
+                <button type="button" onclick="undoPitch()" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white border border-slate-200">↩ 戻す</button>
+                <button type="button" onclick="clearPitch()" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white text-rose-600 border border-rose-200">消去</button>
+              </div>
+              <div class="rounded-xl overflow-hidden border border-slate-300 bg-green-700"><canvas id="pitchCanvas" width="640" height="360" class="w-full h-auto block"></canvas></div>
+              <input type="text" id="diagramCommentInput" value="${escapeHtml(note?.diagram_comment || '')}" placeholder="図の説明メモ" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs" />
+            </div>
+            <button type="submit" class="w-full py-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-extrabold text-sm">振り返りを保存する</button>
+          </form>
+        </div>`;
+    }
+
+    function renderPlayerNews() {
+      const user = getCurrentUser();
+      const posts = state.db.team_posts.filter(p => (p.target_grade === 'ALL' || p.target_grade === user.grade) && (p.target_position === 'ALL' || p.target_position === user.position));
+      return `
+        <div class="space-y-3">
+          <h2 class="text-base font-extrabold text-slate-900 px-1">📢 コーチからのお知らせ</h2>
+          ${posts.length === 0 ? `<div class="bg-white rounded-2xl p-8 text-center text-sm text-slate-400 border border-slate-200">現在お知らせはありません</div>` : posts.map(p => {
+            const isRead = state.db.team_post_reads.some(r => r.post_id === p.id && r.user_id === user.id);
+            const embedUrl = getYouTubeEmbedUrl(p.video_url);
+            return `
+              <article class="bg-white rounded-2xl p-4 border ${isRead ? 'border-slate-200' : 'border-sky-300 ring-2 ring-sky-100'} shadow-sm space-y-3">
+                <div class="flex justify-between items-center">
+                  <div class="flex gap-1.5"><span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">${p.target_grade === 'ALL' ? '全学年' : p.target_grade}</span><span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">${p.target_position === 'ALL' ? '全ポジ' : p.target_position}</span></div>
+                  <span class="text-[11px] text-slate-400">${escapeHtml((p.created_at || '').slice(0, 10))}</span>
+                </div>
+                <h3 class="text-sm sm:text-base font-extrabold text-slate-900">${escapeHtml(p.title)}</h3>
+                <p class="text-sm text-slate-700 whitespace-pre-wrap">${escapeHtml(p.body)}</p>
+                ${embedUrl ? `<div class="aspect-video w-full rounded-xl overflow-hidden bg-slate-900"><iframe src="${embedUrl}" class="w-full h-full" allowfullscreen></iframe></div>` : (isSafeUrl(p.video_url) ? `<a href="${escapeHtml(p.video_url)}" target="_blank" rel="noopener noreferrer" class="text-xs font-bold text-sky-600 underline">動画・リンクを開く</a>` : '')}
+                ${p.image_url ? `<img src="${p.image_url}" onclick="openImageZoom('${p.image_url}')" alt="配信画像" class="w-full max-h-72 object-cover rounded-xl cursor-pointer" />` : ''}
+                ${!isRead ? `<button type="button" onclick="markPostRead('${p.id}')" class="w-full py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs sm:text-sm font-bold">✓ 確認しました（既読にする）</button>` : `<div class="text-xs font-bold text-emerald-600 text-right">確認済み</div>`}
+              </article>`;
+          }).join('')}
+          ${renderCpmAdSlot('newsBottom', 'お知らせ下部広告枠')}
+        </div>`;
+    }
+
+    function renderCpmAdSlot(slotKey, labelText = 'スポンサー広告') {
+      if (!CONFIG.AD_ENABLED) return '';
+      const rawTag = (CONFIG.AD_SLOTS && CONFIG.AD_SLOTS[slotKey]) ? String(CONFIG.AD_SLOTS[slotKey]).trim() : '';
+      return `
+        <section class="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-sm space-y-2" aria-label="広告枠">
+          <div class="flex items-center justify-between text-[10px] text-slate-400 font-bold">
+            <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">${escapeHtml(CONFIG.AD_DISCLOSURE || '広告')}</span>
+            <span>表示回数型バナー枠</span>
+          </div>
+          <div id="cpmAd_${escapeHtml(slotKey)}" data-ad-slot="${escapeHtml(slotKey)}" class="min-h-[90px] w-full flex items-center justify-center rounded-xl bg-slate-50 ${rawTag ? '' : 'border border-dashed border-slate-300'} overflow-hidden">
+            ${rawTag ? '' : `<div class="text-center px-3 py-4"><div class="text-xs font-bold text-slate-500">${escapeHtml(labelText)}（広告タグ未設定）</div><div class="text-[10px] text-slate-400 mt-1">CONFIG.AD_SLOTS.${escapeHtml(slotKey)} に AdSense / 忍者AdMax 等のタグを貼ると表示されます</div></div>`}
+          </div>
+        </section>`;
+    }
+
+    function mountCpmAdSlots() {
+      if (!CONFIG.AD_ENABLED || !CONFIG.AD_SLOTS) return;
+      document.querySelectorAll('[data-ad-slot]').forEach(container => {
+        const key = container.getAttribute('data-ad-slot');
+        const html = (CONFIG.AD_SLOTS[key] || '').trim();
+        if (!html || container.dataset.mounted === '1') return;
+        container.dataset.mounted = '1';
+        const temp = document.createElement('div');
+        temp.innerHTML = html;
+        Array.from(temp.childNodes).forEach(node => {
+          if (node.tagName === 'SCRIPT') {
+            const sc = document.createElement('script');
+            Array.from(node.attributes).forEach(attr => sc.setAttribute(attr.name, attr.value));
+            if (node.textContent) sc.textContent = node.textContent;
+            container.appendChild(sc);
+          } else {
+            container.appendChild(node.cloneNode(true));
+          }
+        });
+      });
+    }
+
+    function renderPlayerTeam() {
+      const user = getCurrentUser(), today = getTodayStr(), showChecker = user.is_note_checker;
+      if (showChecker && state.teamSubTab === 'checker') {
+        const players = state.db.users.filter(u => u.role === 'player' && u.is_active && (state.checkerGrade === 'ALL' || u.grade === state.checkerGrade));
+        return `
+          <div class="space-y-3">
+            <div class="grid grid-cols-2 gap-2 bg-white p-1.5 rounded-2xl border border-slate-200">
+              <button type="button" onclick="state.teamSubTab='feed'; render();" class="py-2 rounded-xl text-xs font-extrabold text-slate-600">みんなのノート</button>
+              <button type="button" onclick="state.teamSubTab='checker'; render();" class="py-2 rounded-xl text-xs font-extrabold bg-sky-600 text-white">★ 提出チェック（係）</button>
+            </div>
+            <div class="bg-white rounded-2xl p-4 border border-sky-200 shadow-sm space-y-3">
+              <div class="flex items-center justify-between flex-wrap gap-2">
+                <div class="text-sm font-extrabold text-slate-900">提出チェック</div>
+                <button type="button" onclick="copyMissingList()" class="px-3 py-1.5 rounded-xl bg-sky-600 text-white text-xs font-bold">未提出者リストをコピー</button>
+              </div>
+              <div class="flex gap-2">
+                <input type="date" value="${state.checkerDate}" onchange="state.checkerDate=this.value; render();" class="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold" />
+                <select onchange="state.checkerGrade=this.value; render();" class="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold bg-white">
+                  <option value="ALL" ${state.checkerGrade === 'ALL' ? 'selected' : ''}>全学年</option>
+                  ${GRADES.map(g => `<option value="${g}" ${state.checkerGrade === g ? 'selected' : ''}>${g}</option>`).join('')}
+                </select>
+              </div>
+              <div class="overflow-x-auto"><table class="w-full text-xs text-left"><thead><tr class="border-b border-slate-200 text-slate-500"><th class="py-2">選手</th><th class="py-2">学年</th><th class="py-2 text-center">目標</th><th class="py-2 text-center">振り返り</th></tr></thead><tbody class="divide-y divide-slate-100">
+                ${players.map(p => {
+                  const n = state.db.notes.find(x => x.user_id === p.id && x.note_date === state.checkerDate);
+                  return `<tr><td class="py-2.5 font-bold">${escapeHtml(p.name)}</td><td class="py-2.5 text-slate-500">${p.grade}・${p.position}</td><td class="py-2.5 text-center">${n?.goal ? '<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold">済</span>' : '<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold">未</span>'}</td><td class="py-2.5 text-center">${n?.achievement ? '<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold">済</span>' : '<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 font-bold">未</span>'}</td></tr>`;
+                }).join('')}
+              </tbody></table></div>
+            </div>
+          </div>`;
+      }
+      const notes = state.db.notes.filter(n => {
+        const a = getUserById(n.user_id); if (!a || !a.is_active) return false;
+        if (state.teamFilterGrade !== 'ALL' && a.grade !== state.teamFilterGrade) return false;
+        if (state.teamFilterPos !== 'ALL' && a.position !== state.teamFilterPos) return false;
+        if (state.teamFilterPeriod === 'today' && n.note_date !== today) return false;
+        if (state.teamFilterPeriod === '7d' && daysBetween(n.note_date, today) > 7) return false;
+        return true;
+      });
+      return `
+        <div class="space-y-3">
+          ${showChecker ? `<div class="grid grid-cols-2 gap-2 bg-white p-1.5 rounded-2xl border border-slate-200"><button type="button" onclick="state.teamSubTab='feed'; render();" class="py-2 rounded-xl text-xs font-extrabold bg-sky-600 text-white">みんなのノート</button><button type="button" onclick="state.teamSubTab='checker'; render();" class="py-2 rounded-xl text-xs font-extrabold text-slate-600">★ 提出チェック（係）</button></div>` : ''}
+          <div class="bg-white rounded-2xl p-3 border border-slate-200 flex flex-wrap gap-2">
+            <select onchange="state.teamFilterGrade=this.value; render();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold bg-white"><option value="ALL">全学年</option>${GRADES.map(g => `<option value="${g}" ${state.teamFilterGrade === g ? 'selected' : ''}>${g}</option>`).join('')}</select>
+            <select onchange="state.teamFilterPos=this.value; render();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold bg-white"><option value="ALL">全ポジ</option>${POSITIONS.map(p => `<option value="${p}" ${state.teamFilterPos === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
+            <select onchange="state.teamFilterPeriod=this.value; render();" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold bg-white"><option value="all" ${state.teamFilterPeriod === 'all' ? 'selected' : ''}>全期間</option><option value="today" ${state.teamFilterPeriod === 'today' ? 'selected' : ''}>今日</option><option value="7d" ${state.teamFilterPeriod === '7d' ? 'selected' : ''}>直近7日</option></select>
+          </div>
+          ${notes.length === 0 ? `<div class="bg-white rounded-2xl p-8 text-center text-sm text-slate-400 border border-slate-200">まだ共有ノートはありません</div>` : notes.map(n => {
+            const a = getUserById(n.user_id);
+            const claps = state.db.note_reactions.filter(r => r.note_id === n.id && r.reaction_type === 'clap');
+            const ideas = state.db.note_reactions.filter(r => r.note_id === n.id && r.reaction_type === 'idea');
+            const myClap = claps.some(r => r.user_id === user.id), myIdea = ideas.some(r => r.user_id === user.id);
+            return `
+              <article class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-2.5">
+                <div class="flex justify-between items-center">
+                  <div class="text-sm font-extrabold text-slate-900">${escapeHtml(a.name)} <span class="text-[11px] font-semibold text-slate-500">（${a.grade}・${a.position}）</span></div>
+                  <span class="text-[11px] text-slate-400">${formatDisplayDate(n.note_date)}</span>
+                </div>
+                <p class="text-sm text-slate-800 font-semibold">${escapeHtml(n.goal)}</p>
+                ${n.achievement ? `<div class="bg-slate-50 rounded-xl p-3 text-xs text-slate-700 space-y-1 border border-slate-100">${n.learned ? `<div><strong>学び：</strong>${escapeHtml(n.learned)}</div>` : ''}${n.good_point ? `<div><strong>よかった点：</strong>${escapeHtml(n.good_point)}</div>` : ''}${n.next_goal ? `<div><strong>次へ：</strong>${escapeHtml(n.next_goal)}</div>` : ''}</div>` : ''}
+                ${n.diagram_url ? `<img src="${n.diagram_url}" onclick="openImageZoom('${n.diagram_url}')" alt="作戦盤" class="max-h-44 rounded-xl border border-slate-200 cursor-pointer" />` : ''}
+                <div class="flex gap-2">
+                  <button type="button" onclick="toggleReaction('${n.id}', 'clap')" class="px-3 py-1.5 rounded-full text-xs font-bold border ${myClap ? 'bg-sky-600 text-white border-sky-600' : 'bg-white text-slate-600 border-slate-200'}">👏 ナイス！ ${claps.length}</button>
+                  <button type="button" onclick="toggleReaction('${n.id}', 'idea')" class="px-3 py-1.5 rounded-full text-xs font-bold border ${myIdea ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-slate-600 border-slate-200'}">💡 参考になった ${ideas.length}</button>
+                </div>
+              </article>`;
+          }).join('')}
+        </div>`;
+    }
+
+    function renderPlayerMy() {
+      const user = getCurrentUser(), today = getTodayStr();
+      const notes = state.db.notes.filter(n => n.user_id === user.id);
+      const bodyRecs = state.db.body_records.filter(b => b.user_id === user.id).sort((a, b) => b.recorded_date.localeCompare(a.recorded_date));
+      return `
+        <div class="space-y-4">
+          <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm"><h3 class="text-sm font-extrabold mb-2">コンディション推移（本人のみ）</h3><div class="relative h-56"><canvas id="condChart"></canvas></div></div>
+          <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-2"><h3 class="text-sm font-extrabold">身長・体重グラフ（本人のみ）</h3><div class="relative h-56"><canvas id="bodyChart"></canvas></div>
+            <div class="flex flex-wrap gap-1.5">${bodyRecs.slice(0, 6).map(b => `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-50 border text-[11px]">${formatDisplayDate(b.recorded_date)} ${b.height}cm/${b.weight}kg <button type="button" onclick="deleteBodyRecord('${b.id}')" class="text-rose-500 font-bold">×</button></span>`).join('')}</div>
+          </div>
+          ${renderCpmAdSlot('myNoteBottom', 'マイノート下部広告枠')}
+          <div class="space-y-3">
+            ${notes.map(n => {
+              const stampObj = COACH_STAMPS.find(s => s.id === n.coach_stamp);
+              const canDelete = n.note_date === today && !n.coach_comment && !n.coach_stamp;
+              return `
+                <article class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-2">
+                  <div class="flex justify-between"><span class="text-xs font-extrabold">${formatDisplayDate(n.note_date)}（${escapeHtml(n.activity_type)}）</span>${canDelete ? `<button type="button" onclick="deleteNote('${n.id}')" class="text-xs font-bold text-rose-500">削除</button>` : ''}</div>
+                  <div class="text-sm font-bold">${escapeHtml(n.goal)}</div>
+                  ${n.diagram_url ? `<img src="${n.diagram_url}" onclick="openImageZoom('${n.diagram_url}')" alt="作戦盤" class="max-h-40 rounded-xl border cursor-pointer" />` : ''}
+                  ${(n.coach_stamp || n.coach_comment || n.coach_reply_url || n.coach_reply_image_url) ? `
+                    <div class="bg-sky-50 border border-sky-200 rounded-xl p-3 space-y-1">
+                      <div class="flex items-center gap-2"><span class="text-[11px] font-bold text-sky-800">コーチ返信</span>${stampObj ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full border ${stampObj.bg}">${stampObj.label}</span>` : ''}</div>
+                      ${n.coach_comment ? `<p class="text-xs sm:text-sm whitespace-pre-wrap">${escapeHtml(n.coach_comment)}</p>` : ''}
+                      ${isSafeUrl(n.coach_reply_url) ? `<a href="${escapeHtml(n.coach_reply_url)}" target="_blank" rel="noopener noreferrer" class="text-xs font-bold text-sky-600 underline">参考動画・リンク</a>` : ''}
+                      ${n.coach_reply_image_url ? `<img src="${n.coach_reply_image_url}" onclick="openImageZoom('${n.coach_reply_image_url}')" alt="返信画像" class="max-h-40 rounded-lg cursor-pointer" />` : ''}
+                    </div>` : ''}
+                </article>`;
+            }).join('')}
+          </div>
+        </div>`;
+    }
+
+    function renderCoachShell() {
+      const today = getTodayStr();
+      const todayNotes = state.db.notes.filter(n => n.note_date === today);
+      const unrepliedCount = state.db.notes.filter(n => !n.coach_comment && !n.coach_stamp).length;
+      const careCount = todayNotes.filter(n => n.fatigue >= 4 || n.motivation <= 2).length;
+      const unrepliedConsult = state.db.secret_consultations.filter(c => !c.coach_reply).length;
+
+      let body = '';
+      if (state.coachTab === 'notes') {
+        const list = state.db.notes.filter(n => {
+          const a = getUserById(n.user_id); if (!a || !a.is_active) return false;
+          if (state.coachNoteGrade !== 'ALL' && a.grade !== state.coachNoteGrade) return false;
+          if (state.coachNotePos !== 'ALL' && a.position !== state.coachNotePos) return false;
+          if (state.coachNoteStatus === 'unreplied' && (n.coach_comment || n.coach_stamp)) return false;
+          if (state.coachNoteStatus === 'care' && !(n.fatigue >= 4 || n.motivation <= 2)) return false;
+          return true;
+        });
+        body = `
+          <div class="space-y-4">
+            <div class="grid grid-cols-3 gap-3">
+              <div class="bg-white rounded-2xl p-3 border text-center"><div class="text-2xl font-extrabold text-sky-600">${todayNotes.length}</div><div class="text-[11px] font-bold text-slate-500">本日提出</div></div>
+              <div class="bg-white rounded-2xl p-3 border text-center"><div class="text-2xl font-extrabold text-amber-600">${unrepliedCount}</div><div class="text-[11px] font-bold text-slate-500">未返信</div></div>
+              <div class="bg-white rounded-2xl p-3 border text-center"><div class="text-2xl font-extrabold text-rose-600">${careCount}</div><div class="text-[11px] font-bold text-slate-500">要ケア</div></div>
+            </div>
+            <div class="bg-white rounded-2xl p-3 border flex flex-wrap gap-2">
+              <select onchange="state.coachNoteGrade=this.value; render();" class="px-2.5 py-1.5 rounded-lg border text-xs font-semibold bg-white"><option value="ALL">全学年</option>${GRADES.map(g => `<option value="${g}" ${state.coachNoteGrade === g ? 'selected' : ''}>${g}</option>`).join('')}</select>
+              <select onchange="state.coachNotePos=this.value; render();" class="px-2.5 py-1.5 rounded-lg border text-xs font-semibold bg-white"><option value="ALL">全ポジ</option>${POSITIONS.map(p => `<option value="${p}" ${state.coachNotePos === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
+              <select onchange="state.coachNoteStatus=this.value; render();" class="px-2.5 py-1.5 rounded-lg border text-xs font-semibold bg-white"><option value="ALL">すべて</option><option value="unreplied" ${state.coachNoteStatus === 'unreplied' ? 'selected' : ''}>未返信</option><option value="care" ${state.coachNoteStatus === 'care' ? 'selected' : ''}>要ケア</option></select>
+            </div>
+            ${list.map(n => {
+              const a = getUserById(n.user_id), isCare = n.fatigue >= 4 || n.motivation <= 2;
+              return `
+                <article class="bg-white rounded-2xl p-4 border ${isCare ? 'border-rose-300' : 'border-slate-200'} shadow-sm space-y-3">
+                  <div class="flex justify-between items-start">
+                    <div><span class="text-sm font-extrabold">${escapeHtml(a.name)}</span> <span class="text-xs text-slate-500">${a.grade}・${a.position} / ${formatDisplayDate(n.note_date)}</span> ${isCare ? '<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">⚠ 要ケア</span>' : ''}<div class="text-[11px] text-slate-500">疲労${n.fatigue} / モチベ${n.motivation}</div></div>
+                    <button type="button" onclick="deleteNote('${n.id}')" class="text-xs font-bold text-rose-500">削除</button>
+                  </div>
+                  <div class="text-sm font-bold bg-sky-50 p-2.5 rounded-xl">目標：${escapeHtml(n.goal)}</div>
+                  ${n.achievement ? `<div class="text-xs bg-slate-50 p-3 rounded-xl space-y-1"><div>達成度: ${n.achievement}/5</div>${n.learned ? `<div>学び: ${escapeHtml(n.learned)}</div>` : ''}${n.good_point ? `<div>よかった点: ${escapeHtml(n.good_point)}</div>` : ''}${n.improve_point ? `<div>課題: ${escapeHtml(n.improve_point)}</div>` : ''}</div>` : ''}
+                  ${n.diagram_url ? `<img src="${n.diagram_url}" onclick="openImageZoom('${n.diagram_url}')" alt="作戦盤" class="max-h-40 rounded-xl border cursor-pointer" />` : ''}
+                  <div class="flex flex-wrap gap-1.5">${COACH_STAMPS.map(s => `<button type="button" onclick="selectCoachStamp('${n.id}', '${s.id}')" class="px-2.5 py-1 rounded-full text-[11px] font-bold border ${n.coach_stamp === s.id ? s.bg + ' ring-2 ring-sky-300' : 'bg-white text-slate-600'}">${s.label}</button>`).join('')}</div>
+                  <textarea id="replyComment_${n.id}" rows="2" placeholder="コメント..." class="w-full px-3 py-2 rounded-xl border text-xs sm:text-sm">${escapeHtml(n.coach_comment || '')}</textarea>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input type="url" id="replyUrl_${n.id}" value="${escapeHtml(n.coach_reply_url || '')}" placeholder="動画URL" class="px-3 py-1.5 rounded-lg border text-xs" />
+                    <label class="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-dashed border-sky-300 bg-sky-50/50 text-xs text-sky-700 font-semibold cursor-pointer"><span id="replyImgLabel_${n.id}">${state.replyImageTemp[n.id] ? '画像選択済' : '画像添付（1280px圧縮）'}</span><input type="file" accept="image/*" class="hidden" onchange="handleReplyImageUpload('${n.id}', this)" /></label>
+                  </div>
+                  <div class="flex justify-between items-center">
+                    ${(n.coach_stamp || n.coach_comment || n.coach_reply_url || n.coach_reply_image_url) ? `<button type="button" onclick="clearCoachReply('${n.id}')" class="text-xs text-slate-400 hover:text-rose-600 font-bold">返信取消</button>` : '<span></span>'}
+                    <button type="button" onclick="saveCoachReply('${n.id}')" class="px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-bold">返信を保存</button>
+                  </div>
+                </article>`;
+            }).join('')}
+          </div>`;
+      } else if (state.coachTab === 'broadcast') {
+        body = `
+          <div class="space-y-4">
+            <form id="broadcastForm" class="bg-white rounded-2xl p-4 sm:p-5 border border-sky-200 shadow-sm space-y-3">
+              <h2 class="text-base font-extrabold">📢 新規お知らせ配信</h2>
+              <div class="grid grid-cols-2 gap-3">
+                <select id="bcGrade" class="px-3 py-2 rounded-xl border text-sm bg-white"><option value="ALL">全学年</option>${GRADES.map(g => `<option value="${g}">${g}</option>`).join('')}</select>
+                <select id="bcPos" class="px-3 py-2 rounded-xl border text-sm bg-white"><option value="ALL">全ポジション</option>${POSITIONS.map(p => `<option value="${p}">${p}</option>`).join('')}</select>
+              </div>
+              <input type="text" id="bcTitle" required placeholder="タイトル" class="w-full px-3.5 py-2 rounded-xl border text-sm" />
+              <textarea id="bcBody" rows="3" required placeholder="本文..." class="w-full px-3.5 py-2 rounded-xl border text-sm"></textarea>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input type="url" id="bcVideoUrl" placeholder="動画URL（YouTube対応）" class="px-3 py-2 rounded-xl border text-xs" />
+                <label class="flex items-center gap-2 px-3 py-2 rounded-xl border border-dashed border-sky-300 bg-sky-50/50 text-xs text-sky-700 font-semibold cursor-pointer"><span id="bcImgLabel">${state.broadcastImageTemp ? '画像添付済' : '画像を選択（自動軽量化）'}</span><input type="file" accept="image/*" class="hidden" onchange="handleBroadcastImageUpload(this)" /></label>
+              </div>
+              <button type="submit" class="w-full py-2.5 rounded-xl bg-sky-600 text-white font-bold text-sm">配信する</button>
+            </form>
+            ${state.db.team_posts.map(p => {
+              const rc = state.db.team_post_reads.filter(r => r.post_id === p.id).length;
+              return `<article class="bg-white rounded-2xl p-4 border shadow-sm space-y-2"><div class="flex justify-between"><span class="text-xs font-bold text-sky-700">${p.target_grade === 'ALL' ? '全学年' : p.target_grade}・${p.target_position === 'ALL' ? '全ポジ' : p.target_position}</span><button type="button" onclick="deletePost('${p.id}')" class="text-xs text-rose-500 font-bold">削除</button></div><div class="text-sm font-extrabold">${escapeHtml(p.title)}</div><p class="text-xs text-slate-600 whitespace-pre-wrap">${escapeHtml(p.body)}</p><div class="flex justify-end"><button type="button" onclick="openPostReadsModal('${p.id}')" class="px-3 py-1 rounded-lg bg-sky-50 text-sky-700 text-xs font-bold border border-sky-200">既読状況（${rc}名）</button></div></article>`;
+            }).join('')}
+          </div>`;
+      } else if (state.coachTab === 'consult') {
+        body = `
+          <div class="space-y-3">
+            ${state.db.secret_consultations.length === 0 ? `<div class="bg-white rounded-2xl p-8 text-center text-sm text-slate-400 border">相談はありません</div>` : state.db.secret_consultations.map(c => {
+              const p = getUserById(c.user_id);
+              return `<article class="bg-white rounded-2xl p-4 border ${!c.coach_reply ? 'border-amber-300' : 'border-slate-200'} shadow-sm space-y-2.5"><div class="flex justify-between"><span class="text-sm font-extrabold">${escapeHtml(p?.name || '不明')} <span class="text-xs text-slate-500">[${escapeHtml(c.category)}]</span></span><button type="button" onclick="deleteConsult('${c.id}', false)" class="text-xs text-rose-500 font-bold">削除</button></div><p class="text-sm bg-slate-50 p-3 rounded-xl whitespace-pre-wrap">${escapeHtml(c.message)}</p><textarea id="consultReply_${c.id}" rows="2" placeholder="返信を入力..." class="w-full px-3 py-2 rounded-xl border text-sm">${escapeHtml(c.coach_reply || '')}</textarea><div class="flex justify-end"><button type="button" onclick="saveConsultReply('${c.id}')" class="px-4 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold">返信保存</button></div></article>`;
+            }).join('')}
+          </div>`;
+      } else {
+        const players = state.db.users.filter(u => u.role === 'player' && u.is_active);
+        body = `
+          <div class="bg-white rounded-2xl p-4 sm:p-5 border shadow-sm space-y-4">
+            <div class="flex justify-between items-center flex-wrap gap-2"><h2 class="text-base font-extrabold">👥 進捗・係設定・PIN管理</h2><input type="date" value="${state.progressDate}" onchange="state.progressDate=this.value; render();" class="px-3 py-1.5 rounded-lg border text-xs font-bold" /></div>
+            <div class="overflow-x-auto"><table class="w-full text-xs text-left"><thead><tr class="border-b text-slate-500"><th class="py-2">選手</th><th class="py-2">学年</th><th class="py-2 text-center">目標</th><th class="py-2 text-center">振返</th><th class="py-2 text-center">係</th><th class="py-2 text-right">操作</th></tr></thead><tbody class="divide-y">
+              ${players.map(p => {
+                const n = state.db.notes.find(x => x.user_id === p.id && x.note_date === state.progressDate);
+                return `<tr><td class="py-2.5 font-bold">${escapeHtml(p.name)}</td><td class="py-2.5 text-slate-500">${p.grade}・${p.position}</td><td class="py-2.5 text-center">${n?.goal ? '<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold">済</span>' : '<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold">未</span>'}</td><td class="py-2.5 text-center">${n?.achievement ? '<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold">済</span>' : '<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 font-bold">未</span>'}</td><td class="py-2.5 text-center"><button type="button" onclick="toggleCheckerRole('${p.id}')" class="px-2 py-1 rounded-full text-[11px] font-bold border ${p.is_note_checker ? 'bg-amber-400 border-amber-500' : 'bg-white text-slate-400'}">${p.is_note_checker ? '★ ON' : 'OFF'}</button></td><td class="py-2.5 text-right space-x-1 whitespace-nowrap"><button type="button" onclick="openPinResetModal('${p.id}')" class="px-2 py-1 rounded-lg bg-sky-50 text-sky-700 border border-sky-200 font-bold">🔑 PIN</button><button type="button" onclick="deletePlayerAccount('${p.id}')" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 font-bold">削除</button></td></tr>`;
+              }).join('')}
+            </tbody></table></div>
+          </div>`;
+      }
+
+      return `
+        <div class="bg-white border-b border-sky-100 sticky top-[62px] z-20">
+          <div class="max-w-5xl mx-auto px-3 flex gap-1.5 overflow-x-auto no-scrollbar py-2">
+            ${[{ id: 'notes', label: '📝 ノート' },{ id: 'broadcast', label: '📢 配信' },{ id: 'consult', label: '🔒 相談', badge: unrepliedConsult },{ id: 'progress', label: '👥 進捗・係' }].map(t => `<button type="button" onclick="state.coachTab='${t.id}'; render();" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold whitespace-nowrap ${state.coachTab === t.id ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-600'}">${t.label}${t.badge > 0 ? ` <span class="ml-1 px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px]">${t.badge}</span>` : ''}</button>`).join('')}
+          </div>
+        </div>
+        <main class="flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-4 py-4 pb-10">${body}</main>`;
+    }
+
+    // =========================================================================
+    // 9. アクション処理（CRUD / Supabase同期）
+    // =========================================================================
+    function logout() { closeModal(); state.currentUserId = null; saveSession(null); render(); showToast('ログアウトしました'); }
+    function selectRating(field, val) {
+      document.getElementById(`${field}Input`).value = String(val);
+      document.getElementById(`${field}Val`).textContent = String(val);
+      const colors = { fatigue: 'bg-orange-500 text-white border-orange-500', motivation: 'bg-sky-500 text-white border-sky-500', achievement: 'bg-emerald-500 text-white border-emerald-500' };
+      document.querySelectorAll(`[data-rating-group="${field}"] button`).forEach(btn => {
+        btn.className = `rating-btn py-2 rounded-xl text-sm font-extrabold border ${Number(btn.dataset.val) === val ? colors[field] : 'bg-slate-50 text-slate-600 border-slate-200'}`;
+      });
+    }
+    async function saveWeeklyTheme() {
+      const user = getCurrentUser(), theme = (document.getElementById('weeklyThemeInput')?.value || '').trim();
+      if (!theme) { showToast('テーマを入力してください', 'warning'); return; }
+      const ws = getWeekStartDate();
+      try {
+        if (IS_LIVE_SUPABASE) {
+          const { data, error } = await sb.from('weekly_themes').upsert({ user_id: user.id, week_start_date: ws, theme, updated_at: new Date().toISOString() }, { onConflict: 'user_id,week_start_date' }).select().single();
+          if (error) throw error;
+          const idx = state.db.weekly_themes.findIndex(w => w.user_id === user.id && w.week_start_date === ws);
+          if (idx >= 0) state.db.weekly_themes[idx] = data; else state.db.weekly_themes.push(data);
+        } else {
+          const wt = state.db.weekly_themes.find(w => w.user_id === user.id && w.week_start_date === ws);
+          if (wt) wt.theme = theme; else state.db.weekly_themes.push({ id: uid('wt'), user_id: user.id, week_start_date: ws, theme });
+          saveDemoDB();
+        }
+        showToast('今週のテーマを保存しました', 'success');
+      } catch { showToast('保存に失敗しました', 'error'); }
+    }
+    async function markPostRead(postId) {
+      const user = getCurrentUser();
+      if (state.db.team_post_reads.some(r => r.post_id === postId && r.user_id === user.id)) return;
+      try {
+        if (IS_LIVE_SUPABASE) {
+          const { data, error } = await sb.from('team_post_reads').insert({ post_id: postId, user_id: user.id }).select().single();
+          if (error) throw error; state.db.team_post_reads.push(data);
+        } else { state.db.team_post_reads.push({ id: uid('tpr'), post_id: postId, user_id: user.id, read_at: new Date().toISOString() }); saveDemoDB(); }
+        render(); showToast('確認済みにしました', 'success');
+      } catch { showToast('更新に失敗しました', 'error'); }
+    }
+    async function toggleReaction(noteId, type) {
+      const user = getCurrentUser();
+      const existing = state.db.note_reactions.find(r => r.note_id === noteId && r.user_id === user.id && r.reaction_type === type);
+      try {
+        if (existing) {
+          if (IS_LIVE_SUPABASE) { const { error } = await sb.from('note_reactions').delete().eq('id', existing.id); if (error) throw error; }
+          state.db.note_reactions = state.db.note_reactions.filter(r => r.id !== existing.id);
+        } else {
+          if (IS_LIVE_SUPABASE) { const { data, error } = await sb.from('note_reactions').insert({ note_id: noteId, user_id: user.id, reaction_type: type }).select().single(); if (error) throw error; state.db.note_reactions.push(data); }
+          else state.db.note_reactions.push({ id: uid('r'), note_id: noteId, user_id: user.id, reaction_type: type });
+        }
+        saveDemoDB(); render();
+      } catch { showToast('リアクションに失敗しました', 'error'); }
+    }
+    function copyMissingList() {
+      const players = state.db.users.filter(u => u.role === 'player' && u.is_active && (state.checkerGrade === 'ALL' || u.grade === state.checkerGrade));
+      const mp = [], mr = [];
+      players.forEach(p => { const n = state.db.notes.find(x => x.user_id === p.id && x.note_date === state.checkerDate); if (!n?.goal) mp.push(`${p.name}(${p.grade})`); if (!n?.achievement) mr.push(`${p.name}(${p.grade})`); });
+      copyTextSafe(`【アビエス サッカーノート提出確認】\n日付：${state.checkerDate}\n\n■ 目標設定 未提出（${mp.length}名）\n${mp.length ? mp.join('、') : '全員提出済み！'}\n\n■ 振り返り 未提出（${mr.length}名）\n${mr.length ? mr.join('、') : '全員提出済み！'}`).then(() => showToast('未提出者リストをコピーしました', 'success'));
+    }
+    function deleteNote(id) {
+      openConfirmModal('ノートを削除', 'このノートを削除しますか？', '削除する', async () => {
+        if (IS_LIVE_SUPABASE) { await sb.from('notes').delete().eq('id', id); }
+        state.db.notes = state.db.notes.filter(n => n.id !== id);
+        state.db.note_reactions = state.db.note_reactions.filter(r => r.note_id !== id);
+        saveDemoDB(); render(); showToast('削除しました');
+      });
+    }
+    function deleteBodyRecord(id) {
+      openConfirmModal('記録を削除', 'この身長・体重を削除しますか？', '削除する', async () => {
+        if (IS_LIVE_SUPABASE) await sb.from('body_records').delete().eq('id', id);
+        state.db.body_records = state.db.body_records.filter(b => b.id !== id);
+        saveDemoDB(); render();
+      });
+    }
+    function deleteConsult(id, reopen) {
+      openConfirmModal('相談を削除', 'この相談を削除しますか？', '削除する', async () => {
+        if (IS_LIVE_SUPABASE) await sb.from('secret_consultations').delete().eq('id', id);
+        state.db.secret_consultations = state.db.secret_consultations.filter(c => c.id !== id);
+        saveDemoDB(); if (reopen) openSecretConsultModal(); else render();
+      });
+    }
+    function deletePost(id) {
+      openConfirmModal('配信を削除', 'このお知らせを削除しますか？', '削除する', async () => {
+        if (IS_LIVE_SUPABASE) await sb.from('team_posts').delete().eq('id', id);
+        state.db.team_posts = state.db.team_posts.filter(p => p.id !== id);
+        state.db.team_post_reads = state.db.team_post_reads.filter(r => r.post_id !== id);
+        saveDemoDB(); render();
+      });
+    }
+    function selectCoachStamp(noteId, stampId) {
+      const n = state.db.notes.find(x => x.id === noteId); if (!n) return;
+      n.coach_stamp = n.coach_stamp === stampId ? '' : stampId; render();
+    }
+    function handleReplyImageUpload(noteId, input) {
+      const f = input.files?.[0]; if (!f) return;
+      compressImageFile(f).then(d => { state.replyImageTemp[noteId] = d; const l = document.getElementById(`replyImgLabel_${noteId}`); if (l) l.textContent = '画像選択済'; showToast('画像を軽量化しました', 'success'); });
+    }
+    async function saveCoachReply(noteId) {
+      const n = state.db.notes.find(x => x.id === noteId); if (!n) return;
+      try {
+        let imgUrl = n.coach_reply_image_url || '';
+        if (state.replyImageTemp[noteId]) {
+          imgUrl = await uploadDataUrlToStorage(state.replyImageTemp[noteId], `coach-replies/${getCurrentUser().id}_${Date.now()}.jpg`);
+          delete state.replyImageTemp[noteId];
+        }
+        const updates = {
+          coach_id: getCurrentUser().id, coach_stamp: n.coach_stamp || '',
+          coach_comment: (document.getElementById(`replyComment_${noteId}`)?.value || '').trim(),
+          coach_reply_url: (document.getElementById(`replyUrl_${noteId}`)?.value || '').trim(),
+          coach_reply_image_url: imgUrl, replied_at: new Date().toISOString(), is_read_by_player: false
+        };
+        if (IS_LIVE_SUPABASE) { const { error } = await sb.from('notes').update(updates).eq('id', noteId); if (error) throw error; }
+        Object.assign(n, updates); saveDemoDB(); render(); showToast('返信を保存しました', 'success');
+      } catch { showToast('返信保存に失敗しました', 'error'); }
+    }
+    function clearCoachReply(noteId) {
+      openConfirmModal('返信を取消', 'コーチ返信を取り消しますか？', '取り消す', async () => {
+        const updates = { coach_stamp: '', coach_comment: '', coach_reply_url: '', coach_reply_image_url: '', replied_at: null };
+        if (IS_LIVE_SUPABASE) await sb.from('notes').update(updates).eq('id', noteId);
+        const n = state.db.notes.find(x => x.id === noteId); if (n) Object.assign(n, updates);
+        saveDemoDB(); render();
+      });
+    }
+    function handleBroadcastImageUpload(input) {
+      const f = input.files?.[0]; if (!f) return;
+      compressImageFile(f).then(d => { state.broadcastImageTemp = d; const l = document.getElementById('bcImgLabel'); if (l) l.textContent = '画像添付済'; showToast('配信画像を軽量化しました', 'success'); });
+    }
+    async function saveConsultReply(id) {
+      const reply = (document.getElementById(`consultReply_${id}`)?.value || '').trim();
+      if (!reply) return;
+      const updates = { coach_id: getCurrentUser().id, coach_reply: reply, replied_at: new Date().toISOString(), is_read_by_player: false };
+      if (IS_LIVE_SUPABASE) await sb.from('secret_consultations').update(updates).eq('id', id);
+      const c = state.db.secret_consultations.find(x => x.id === id); if (c) Object.assign(c, updates);
+      saveDemoDB(); render(); showToast('返信しました', 'success');
+    }
+    async function toggleCheckerRole(userId) {
+      const u = getUserById(userId); if (!u) return;
+      const next = !u.is_note_checker;
+      if (IS_LIVE_SUPABASE) await sb.from('users').update({ is_note_checker: next }).eq('id', userId);
+      u.is_note_checker = next; saveDemoDB(); render();
+    }
+    function deletePlayerAccount(userId) {
+      const u = getUserById(userId); if (!u) return;
+      openConfirmModal('アカウント削除', `${u.name}さんのアカウントと関連データをすべて削除しますか？`, '削除する', async () => {
+        if (IS_LIVE_SUPABASE) await sb.from('users').delete().eq('id', userId);
+        state.db.users = state.db.users.filter(x => x.id !== userId);
+        state.db.notes = state.db.notes.filter(x => x.user_id !== userId);
+        saveDemoDB(); render(); showToast('削除しました');
+      });
+    }
+
+    // =========================================================================
+    // 10. メインレンダラー＆イベントバインド
+    // =========================================================================
+    function render() {
+      const app = document.getElementById('app');
+      if (state.loading) {
+        app.innerHTML = `<div class="flex-1 flex items-center justify-center p-10 text-sky-700 font-bold">読み込み中...</div>`;
+        return;
+      }
+      const user = getCurrentUser();
+      if (!user) {
+        app.innerHTML = renderAuthView();
+        bindAuthForms();
+        if (window.lucide) lucide.createIcons();
+        return;
+      }
+
+      const unreadNews = getUnreadNewsCount(user);
+      let mainHtml = '';
+      if (user.role === 'coach' && state.viewMode === 'coach') {
+        mainHtml = renderCoachShell();
+      } else {
+        const body = state.playerTab === 'plan' ? renderPlayerPlan()
+          : state.playerTab === 'reflect' ? renderPlayerReflect()
+          : state.playerTab === 'news' ? renderPlayerNews()
+          : state.playerTab === 'team' ? renderPlayerTeam()
+          : renderPlayerMy();
+        const tabs = [
+          { id: 'plan', label: '活動前', icon: 'clipboard-list' },
+          { id: 'reflect', label: '振り返り', icon: 'check-circle-2' },
+          { id: 'news', label: 'お知らせ', icon: 'megaphone', badge: unreadNews },
+          { id: 'team', label: 'みんなの', icon: 'users' },
+          { id: 'my', label: 'ノート', icon: 'book-open' }
+        ];
+        mainHtml = `
+          <main class="flex-1 max-w-2xl w-full mx-auto px-3.5 sm:px-4 pt-4 pb-24">${body}</main>
+          <nav class="fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur border-t border-sky-100">
+            <div class="max-w-2xl mx-auto grid grid-cols-5">
+              ${tabs.map(t => {
+                const active = state.playerTab === t.id;
+                return `<button type="button" onclick="state.playerTab='${t.id}'; render();" class="py-2.5 flex flex-col items-center gap-0.5 ${active ? 'text-sky-600' : 'text-slate-400'}"><div class="relative"><i data-lucide="${t.icon}" class="w-5 h-5"></i>${t.badge > 0 ? `<span class="absolute -top-1.5 -right-2 w-4 h-4 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">${t.badge}</span>` : ''}</div><span class="text-[10px] font-bold">${t.label}</span></button>`;
+              }).join('')}
+            </div>
+          </nav>`;
+      }
+      app.innerHTML = renderHeader() + mainHtml;
+      bindAppForms();
+      if (window.lucide) lucide.createIcons();
+      if (state.viewMode === 'player' && state.playerTab === 'reflect') { initPitchBoard(); updateCountdown(); }
+      if (state.viewMode === 'player' && state.playerTab === 'my') renderMyCharts();
+      if (state.viewMode === 'player' && (state.playerTab === 'news' || state.playerTab === 'my')) mountCpmAdSlots();
+    }
+
+    function bindAuthForms() {
+      const loginForm = document.getElementById('loginForm');
+      if (loginForm) {
+        loginForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const errEl = document.getElementById('authError');
+          const norm = normalizeLoginName(document.getElementById('loginName').value);
+          const pin = document.getElementById('loginPin').value.trim();
+          if (!isValidPin(pin)) { errEl.textContent = 'PINコードは数字4桁で入力してください'; errEl.classList.remove('hidden'); return; }
+          const pinHash = await hashPin(pin);
+          const found = state.db.users.find(u => normalizeLoginName(u.login_name || u.name) === norm && u.pin_hash === pinHash && u.is_active);
+          if (!found) { errEl.textContent = '氏名または4桁PINコードが一致しません'; errEl.classList.remove('hidden'); return; }
+          state.currentUserId = found.id;
+          state.viewMode = found.role === 'coach' ? 'coach' : 'player';
+          saveSession(found.id);
+          render();
+          showToast(`${found.name}さん、おかえりなさい！`, 'success');
+        };
+      }
+      const regForm = document.getElementById('registerForm');
+      if (regForm) {
+        const passInput = document.getElementById('regPasscode');
+        passInput.addEventListener('input', () => {
+          document.getElementById('regPlayerFields').style.display = passInput.value.trim() === CONFIG.COACH_PASSCODE ? 'none' : 'grid';
+        });
+        regForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const errEl = document.getElementById('authError');
+          const pass = passInput.value.trim();
+          const name = document.getElementById('regName').value.trim();
+          const pin = document.getElementById('regPin').value.trim();
+          if (pass !== CONFIG.PLAYER_PASSCODE && pass !== CONFIG.COACH_PASSCODE) { errEl.textContent = '合言葉が正しくありません'; errEl.classList.remove('hidden'); return; }
+          if (!isValidPin(pin)) { errEl.textContent = 'PINコードは数字4桁で入力してください'; errEl.classList.remove('hidden'); return; }
+          const isCoach = pass === CONFIG.COACH_PASSCODE;
+          const login_name = normalizeLoginName(name);
+          const pin_hash = await hashPin(pin);
+          const payload = {
+            login_name, pin_hash, name,
+            role: isCoach ? 'coach' : 'player',
+            category: 'JY',
+            grade: isCoach ? 'コーチ' : document.getElementById('regGrade').value,
+            position: isCoach ? 'STAFF' : document.getElementById('regPos').value,
+            is_note_checker: false, is_active: true
+          };
+          try {
+            let created;
+            if (IS_LIVE_SUPABASE) {
+              const { data, error } = await sb.from('users').insert(payload).select().single();
+              if (error) throw error; created = data;
+            } else {
+              if (state.db.users.some(u => u.login_name === login_name && u.role === payload.role)) {
+                errEl.textContent = 'この氏名はすでに登録されています。ログインタブをお試しください'; errEl.classList.remove('hidden'); return;
+              }
+              created = { id: uid('u'), ...payload, created_at: new Date().toISOString() };
+            }
+            state.db.users.push(created);
+            state.currentUserId = created.id;
+            state.viewMode = isCoach ? 'coach' : 'player';
+            saveSession(created.id); saveDemoDB();
+            render(); showToast(`${name}さん、ようこそ！`, 'success');
+          } catch {
+            errEl.textContent = '登録に失敗しました（すでに同名が登録されている可能性があります）'; errEl.classList.remove('hidden');
+          }
+        };
+      }
+    }
+
+    function bindAppForms() {
+      const planForm = document.getElementById('planForm');
+      if (planForm) {
+        planForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const user = getCurrentUser(), today = getTodayStr();
+          const payload = {
+            user_id: user.id, note_date: today,
+            activity_type: planForm.querySelector('input[name="activityType"]:checked')?.value || '練習',
+            fatigue: Number(document.getElementById('fatigueInput').value),
+            motivation: Number(document.getElementById('motivationInput').value),
+            goal: document.getElementById('goalInput').value.trim()
+          };
+          if (!payload.goal) return;
+          try {
+            const existing = getTodayNote(user.id);
+            if (IS_LIVE_SUPABASE) {
+              const { data, error } = await sb.from('notes').upsert({ ...payload, updated_at: new Date().toISOString() }, { onConflict: 'user_id,note_date' }).select().single();
+              if (error) throw error;
+              const idx = state.db.notes.findIndex(n => n.id === data.id);
+              if (idx >= 0) state.db.notes[idx] = data; else state.db.notes.unshift(data);
+            } else {
+              if (existing) Object.assign(existing, payload);
+              else state.db.notes.unshift({ id: uid('n'), ...payload, achievement: null, learned: '', good_point: '', good_reason: '', improve_point: '', improve_reason: '', next_goal: '', action_plan: '', diagram_url: '', diagram_comment: '', coach_stamp: '', coach_comment: '', coach_reply_url: '', coach_reply_image_url: '' });
+            }
+            const h = Number(document.getElementById('bodyHeight')?.value || 0);
+            const w = Number(document.getElementById('bodyWeight')?.value || 0);
+            if (h > 0 && w > 0) {
+              if (IS_LIVE_SUPABASE) {
+                const { data: br } = await sb.from('body_records').upsert({ user_id: user.id, recorded_date: today, height: h, weight: w }, { onConflict: 'user_id,recorded_date' }).select().single();
+                if (br) { const bi = state.db.body_records.findIndex(b => b.id === br.id); if (bi >= 0) state.db.body_records[bi] = br; else state.db.body_records.push(br); }
+              } else {
+                const exb = state.db.body_records.find(b => b.user_id === user.id && b.recorded_date === today);
+                if (exb) { exb.height = h; exb.weight = w; } else state.db.body_records.push({ id: uid('b'), user_id: user.id, recorded_date: today, height: h, weight: w });
+              }
+            }
+            state.showBodyFormManual = false; saveDemoDB(); render(); showToast('活動前ノートを保存しました！', 'success');
+          } catch { showToast('保存に失敗しました', 'error'); }
+        };
+      }
+      const reflectForm = document.getElementById('reflectForm');
+      if (reflectForm) {
+        reflectForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const user = getCurrentUser(), today = getTodayStr();
+          try {
+            let diagramUrl = getTodayNote(user.id)?.diagram_url || '';
+            if (state.pitchObjects.length > 0 || state.pitchArrows.length > 0) {
+              const canvas = document.getElementById('pitchCanvas');
+              if (canvas) diagramUrl = await uploadDataUrlToStorage(canvas.toDataURL('image/png'), `${user.id}/${today}_${Date.now()}.png`);
+            }
+            const updates = {
+              user_id: user.id, note_date: today,
+              goal: getTodayNote(user.id)?.goal || '（振り返りから登録）',
+              activity_type: getTodayNote(user.id)?.activity_type || '練習',
+              fatigue: getTodayNote(user.id)?.fatigue || 3,
+              motivation: getTodayNote(user.id)?.motivation || 3,
+              achievement: Number(document.getElementById('achievementInput').value),
+              learned: document.getElementById('learnedInput').value.trim(),
+              good_point: document.getElementById('goodPointInput').value.trim(),
+              good_reason: document.getElementById('goodReasonInput').value.trim(),
+              improve_point: document.getElementById('improvePointInput').value.trim(),
+              improve_reason: document.getElementById('improveReasonInput').value.trim(),
+              next_goal: document.getElementById('nextGoalInput').value.trim(),
+              action_plan: document.getElementById('actionPlanInput').value.trim(),
+              diagram_comment: document.getElementById('diagramCommentInput').value.trim(),
+              diagram_url: diagramUrl
+            };
+            if (IS_LIVE_SUPABASE) {
+              const { data, error } = await sb.from('notes').upsert({ ...updates, updated_at: new Date().toISOString() }, { onConflict: 'user_id,note_date' }).select().single();
+              if (error) throw error;
+              const idx = state.db.notes.findIndex(n => n.id === data.id);
+              if (idx >= 0) state.db.notes[idx] = data; else state.db.notes.unshift(data);
+            } else {
+              const ex = getTodayNote(user.id);
+              if (ex) Object.assign(ex, updates); else state.db.notes.unshift({ id: uid('n'), ...updates, coach_stamp: '', coach_comment: '', coach_reply_url: '', coach_reply_image_url: '' });
+            }
+            saveDemoDB(); render(); showToast('振り返りを保存しました！', 'success');
+          } catch { showToast('保存に失敗しました', 'error'); }
+        };
+      }
+      const bcForm = document.getElementById('broadcastForm');
+      if (bcForm) {
+        bcForm.onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            let image_url = '';
+            if (state.broadcastImageTemp) {
+              image_url = await uploadDataUrlToStorage(state.broadcastImageTemp, `broadcast/${getCurrentUser().id}_${Date.now()}.jpg`);
+              state.broadcastImageTemp = '';
+            }
+            const payload = {
+              coach_id: getCurrentUser().id,
+              target_grade: document.getElementById('bcGrade').value,
+              target_position: document.getElementById('bcPos').value,
+              title: document.getElementById('bcTitle').value.trim(),
+              body: document.getElementById('bcBody').value.trim(),
+              video_url: document.getElementById('bcVideoUrl').value.trim(),
+              image_url
+            };
+            if (IS_LIVE_SUPABASE) {
+              const { data, error } = await sb.from('team_posts').insert(payload).select().single();
+              if (error) throw error; state.db.team_posts.unshift(data);
+            } else { state.db.team_posts.unshift({ id: uid('tp'), ...payload, created_at: new Date().toISOString() }); }
+            saveDemoDB(); render(); showToast('お知らせを配信しました', 'success');
+          } catch { showToast('配信に失敗しました', 'error'); }
+        };
+      }
+    }
+
+    // 起動処理
+    (async function boot() {
+      await syncAllData();
+      const savedId = loadSession();
+      if (savedId && state.db.users.some(u => u.id === savedId && u.is_active)) {
+        state.currentUserId = savedId;
+        state.viewMode = getCurrentUser().role === 'coach' ? 'coach' : 'player';
+      }
+      render();
+      setInterval(updateCountdown, 1000);
+    })();
+  </script>
+</body>
+</html>
