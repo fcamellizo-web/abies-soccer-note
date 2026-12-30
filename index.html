@@ -10,7 +10,8 @@
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2">  <style>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
     :root {
       --abies-sky: #0ea5e9;
       --abies-sky-dark: #0284c7;
@@ -1489,8 +1490,13 @@
             state.viewMode = isCoach ? 'coach' : 'player';
             saveSession(created.id); saveDemoDB();
             render(); showToast(`${name}さん、ようこそ！`, 'success');
-          } catch {
-            errEl.textContent = '登録に失敗しました（すでに同名が登録されている可能性があります）'; errEl.classList.remove('hidden');
+          } catch (err) {
+            console.error(err);
+            const detail = err && (err.message || err.details || err.hint) ? `（詳細: ${err.message || err.details || err.hint}）` : '';
+            errEl.textContent = err && err.code === '23505'
+              ? 'この氏名はすでに登録されています。ログインタブからお入りください。'
+              : `登録に失敗しました${detail}`;
+            errEl.classList.remove('hidden');
           }
         };
       }
